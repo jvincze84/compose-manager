@@ -73,17 +73,18 @@ const Term = (() => {
       this.ch = 17;
       this.ctrlOnce = false;
       this.raf = 0;
-      // Follow the output unless the USER scrolled away. Only scroll events that follow a user
-      // gesture (wheel / touch / drag) change the flag; content growth and our own
-      // scrollTop writes never do, so no timing race can switch the following off.
+      // Follow the output unless the USER scrolled away. Only scroll events that follow a real
+      // scroll gesture (wheel, touch drag, grabbing the scrollbar) change the flag. Taps / clicks
+      // (focusing the terminal), content growth and our own scrollTop writes never do: measuring
+      // after the content grew would read a burst of output as "the user scrolled up".
       this.stick = true;
       this.gestureUntil = 0;
+      this.autoTop = -1;  // scrollTop we set ourselves; its scroll event is ignored
       const gesture = () => { this.gestureUntil = Date.now() + 1500; };  // 1.5 s covers touch momentum
-      for (const ev of ["wheel", "touchstart", "touchmove", "mousedown"]) {
-        root.addEventListener(ev, gesture, { passive: true });
-      }
+      for (const ev of ["wheel", "touchmove"]) root.addEventListener(ev, gesture, { passive: true });
+      root.addEventListener("mousedown", (e) => { if (e.target === root && e.offsetX >= root.clientWidth) gesture(); }, { passive: true });
       root.addEventListener("scroll", () => {
-        if (Date.now() > this.gestureUntil) return;
+        if (Date.now() > this.gestureUntil || root.scrollTop === this.autoTop) return;
         this.stick = root.scrollHeight - root.scrollTop - root.clientHeight < this.ch * 2;
       }, { passive: true });
       this.reset();
@@ -546,10 +547,14 @@ const Term = (() => {
       // keep the (invisible) input at the cursor: phones scroll the focused element into view
       this.input.style.top = `${this.screenEl.offsetTop + b.y * this.ch}px`;
       this.input.style.left = `${Math.min(b.x * this.cw, root.clientWidth - 20)}px`;
-      if (this.stick) root.scrollTop = root.scrollHeight;
+      if (this.stick) this.scrollToBottom();
     }
 
-    scrollToBottom() { this.stick = true; this.root.scrollTop = this.root.scrollHeight; }
+    scrollToBottom() {
+      this.stick = true;
+      this.root.scrollTop = this.root.scrollHeight;
+      this.autoTop = this.root.scrollTop;
+    }
 
     // ------------------------------------------------------------ input
     send(data) {

@@ -184,7 +184,13 @@ configuration and API.
     charset / ignored strings. CSI @ A–H J K L M P S T X d f m r s u h l n c,
     DEC modes 1 (app cursor), 6, 7, 25, 47/1047/1049 (alt screen), 2004 (bracketed
     paste); DEC line drawing (`ESC ( 0`, SO/SI). Wide chars = 1 cell (known
-    limitation). Input: hidden `.term-input` textarea kept at the cursor (phones
+    limitation). **Auto-scroll** (`stick`, `gestureUntil`, `autoTop`, `scrollToBottom()`): the
+    view follows the output unless the *user* scrolled away. Only a scroll event right after a
+    real gesture (wheel, `touchmove`, grabbing the scrollbar; 1.5 s window for touch momentum)
+    changes `stick`; taps / clicks (focusing the terminal) do NOT count as gestures, and the
+    scroll event of our own `scrollTop` write is ignored. Never measure "am I at the bottom"
+    after the scrollback grew (a big burst such as `ls -la` looks like "scrolled up" then) —
+    that was the bug (several wrong fixes before the browser test found it). Input: hidden `.term-input` textarea kept at the cursor (phones
     scroll it into view); `keySeq()` for special keys / Ctrl / Alt (AltGr = plain
     char, Hungarian layout!), printable text via the `input` event **diffed against
     a 2-space sentinel** (works with IME / autocorrect / Backspace on phone
@@ -222,13 +228,15 @@ configuration and API.
 - No `node` on the host. For JS syntax checks use this image (pulled 2026-11-24;
   ~GBs, now cached locally):
   `docker run --rm --network none -v "$PWD/app/static/app.js:/tmp/app.js:ro" docker.gitea.com/runner-images:ubuntu-latest node --check /tmp/app.js`
-- No headless browser is set up. A Playwright container run was declined once —
-  ask before pulling large images. UI changes so far were not visually tested;
-  say so honestly when reporting.
+- Headless browser tests exist (`tests/browser/`, see "Browser tests" below); the
+  Playwright image (`mcr.microsoft.com/playwright:v1.56.0-noble`, ~2 GB) is pulled and
+  approved by the user. Use them for any UI behaviour you cannot verify by reading code —
+  **don't guess at UI bugs without reproducing them** (the terminal auto-scroll took four
+  attempts). Layout / looks are still not screenshot-tested.
 
 ## Testing workflow
 
-There are no automated tests. Manual procedure used so far:
+There are no unit / API tests (only the browser tests below). Manual procedure used so far:
 
 ```bash
 docker build -q -t compose-manager:latest .
@@ -252,6 +260,25 @@ starting → running transition and the "exited 0 is fine" rule.
 
 Do **not** redeploy the user's running instance (`docker compose up -d --build`)
 unless asked — tell them the command instead.
+
+### Browser tests (`tests/browser/`)
+
+`tests/browser/run.sh` runs every `*.test.mjs` in headless Chromium (Playwright in Docker, host
+network, repo mounted read-only; `npm install playwright` is cached in `/tmp/cm-playwright-npm`):
+
+- `term-follow.test.mjs` — self-contained: loads `term.js` + `style.css` into a bare page and
+  feeds output in bursts / chunks; desktop + phone viewport. Checks auto-scroll, that a
+  user scroll-up is left alone, and that following resumes at the bottom.
+  `TERM_JS=/path/term.js tests/browser/run.sh` tests another version (compare with `git show`).
+- `exec-follow.test.mjs` — end to end against a RUNNING instance (`BASE_URL`, default
+  `127.0.0.1:18099`; project `CM_PROJECT`, default `cmtest`): opens the real `>_` shell, types
+  `ls -la …` / `seq`, checks the terminal follows. Setup: dummy compose project `cmtest`
+  (busybox `sleep 3600`) + the `cm-test` container from "Testing workflow"; to test an older
+  file mount it over `/srv/app/static/<file>`. Clean up afterwards.
+- Verified: the e2e test fails on the pre-fix `term.js` and passes on the fix.
+- Add a test here when fixing a UI bug that needs a real browser. Synthetic scroll gestures:
+  `page.mouse.wheel` (desktop), a dispatched `touchmove` event (phone) — Playwright's `page.click`
+  on `#term` is a real click and reproduces the "tap to focus" case.
 
 ## Decisions & rationale
 

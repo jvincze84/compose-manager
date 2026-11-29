@@ -303,6 +303,7 @@ app/static/            Frontend: plain HTML/CSS/JS, no build step
   term.js, exec.js     terminal emulator + shell view
   sw.js                service worker (bump CACHE when static files change)
   manifest.webmanifest name/short_name are overridden by the backend
+tests/browser/        headless-Chromium tests (Playwright in Docker): tests/browser/run.sh
 Dockerfile             python:slim + docker CLI & compose plugin from docker:cli
 docker-compose.yml     deployment
 ```
