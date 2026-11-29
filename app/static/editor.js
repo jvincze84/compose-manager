@@ -659,15 +659,24 @@ const CodeEditor = (() => {
     ["keyup", "mouseup", "touchend", "select", "selectionchange"].forEach((ev) => ta.addEventListener(ev, selSchedule));
     document.addEventListener("selectionchange", () => { if (document.activeElement === ta) selSchedule(); });
     // Double-click word selection: some platforms (Windows) include the trailing
-    // whitespace; trim it so only the word itself is selected.
-    ta.addEventListener("dblclick", () => {
-      const s = ta.selectionStart;
-      let e = ta.selectionEnd;
-      while (e > s && /\s/.test(ta.value[e - 1])) e--;
-      if (e > s && e !== ta.selectionEnd) {
-        ta.setSelectionRange(s, e);
-        selSchedule();
-      }
+    // whitespace. Instead of trimming it afterwards (visible flicker), the native
+    // word selection is cancelled on the 2nd mousedown and done here. The caret is
+    // already at the clicked spot (1st click). Word = same chars as isWord();
+    // otherwise the run of whitespace / of the clicked non-word char.
+    ta.addEventListener("mousedown", (e) => {
+      if (e.detail !== 2 || e.button !== 0 || e.shiftKey) return;
+      const v = ta.value;
+      let p = ta.selectionStart;
+      if (!isWord(v[p]) && isWord(v[p - 1])) p--;        // caret right after a word
+      const c = v[p];
+      if (c === undefined || c === "\n") return;
+      e.preventDefault();
+      const same = isWord(c) ? isWord : /\s/.test(c) ? (x) => x !== "\n" && /\s/.test(x ?? "") : (x) => x === c;
+      let a = p, b = p + 1;
+      while (a > 0 && same(v[a - 1])) a--;
+      while (b < v.length && same(v[b])) b++;
+      ta.setSelectionRange(a, b);
+      selSchedule();
     });
     new ResizeObserver(sync).observe(ta);
 
