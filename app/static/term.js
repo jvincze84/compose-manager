@@ -73,12 +73,7 @@ const Term = (() => {
       this.ch = 17;
       this.ctrlOnce = false;
       this.raf = 0;
-      // "follow the output" flag: updated only by scroll events (user or programmatic), never
-      // measured after the content grew, otherwise a big burst of output looks like "scrolled up"
-      this.stick = true;
-      root.addEventListener("scroll", () => {
-        this.stick = root.scrollHeight - root.scrollTop - root.clientHeight < this.ch * 2;
-      }, { passive: true });
+      this.stick = true;  // follow the output (measured in write() before the DOM grows)
       this.reset();
       this.bindInput();
       new ResizeObserver(() => this.fit()).observe(root);
@@ -173,6 +168,13 @@ const Term = (() => {
     // ------------------------------------------------------------ output
     write(data) {
       const p = this.parser;
+      // Decide "is the view at the bottom" BEFORE this output grows the scrollback. Only while
+      // no render is pending: then the DOM still matches what the user sees. (A scroll event
+      // handler is too late: it can run after the content already grew.)
+      if (!this.raf) {
+        const r = this.root;
+        this.stick = r.scrollHeight - r.scrollTop - r.clientHeight < this.ch * 2;
+      }
       for (let i = 0; i < data.length; i++) {
         const ch = data[i];
         const code = ch.charCodeAt(0);

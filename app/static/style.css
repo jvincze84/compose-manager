@@ -505,7 +505,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
   background: #050811; color: #d1d5db; -webkit-overflow-scrolling: touch;
   --term-size: 13px;
   font: var(--term-size)/1.25 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-  font-variant-ligatures: none; cursor: text;
+  font-variant-ligatures: none; cursor: text; overflow-anchor: none;
 }
 .term-sb > div, .term-screen > div { white-space: pre; height: calc(var(--term-size) * 1.25); overflow: hidden; }
 .term-measure { position: absolute; visibility: hidden; white-space: pre; left: 0; top: 0; display: inline-block; line-height: 1.25; }
