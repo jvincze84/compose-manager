@@ -73,6 +73,12 @@ const Term = (() => {
       this.ch = 17;
       this.ctrlOnce = false;
       this.raf = 0;
+      // "follow the output" flag: updated only by scroll events (user or programmatic), never
+      // measured after the content grew, otherwise a big burst of output looks like "scrolled up"
+      this.stick = true;
+      root.addEventListener("scroll", () => {
+        this.stick = root.scrollHeight - root.scrollTop - root.clientHeight < this.ch * 2;
+      }, { passive: true });
       this.reset();
       this.bindInput();
       new ResizeObserver(() => this.fit()).observe(root);
@@ -521,7 +527,6 @@ const Term = (() => {
     render() {
       this.raf = 0;
       const root = this.root, b = this.buf;
-      const stick = root.scrollHeight - root.scrollTop - root.clientHeight < this.ch * 2;
       const cur = this.modes.cursor ? b.y : -1;
       if (this.lastCur !== cur) { this.dirty.add(this.lastCur); this.dirty.add(cur); }
       if (cur >= 0) this.dirty.add(cur);
@@ -534,10 +539,10 @@ const Term = (() => {
       // keep the (invisible) input at the cursor: phones scroll the focused element into view
       this.input.style.top = `${this.screenEl.offsetTop + b.y * this.ch}px`;
       this.input.style.left = `${Math.min(b.x * this.cw, root.clientWidth - 20)}px`;
-      if (stick) root.scrollTop = root.scrollHeight;
+      if (this.stick) root.scrollTop = root.scrollHeight;
     }
 
-    scrollToBottom() { this.root.scrollTop = this.root.scrollHeight; }
+    scrollToBottom() { this.stick = true; this.root.scrollTop = this.root.scrollHeight; }
 
     // ------------------------------------------------------------ input
     send(data) {
