@@ -1,0 +1,104 @@
+---
+# Replace the compose-manager image tag in the compose file on every host of the
+# inventory group and recreate the project (pull -> down -> up -d).
+#
+# Usage:
+#   ansible-playbook -i inventory.ini update-compose-manager.yml -e cm_version=v2.3.0
+#   (add --check --diff for a dry run; -e cm_force_restart=true to recreate even
+#    when the file already has the requested image)
+
+- name: Update compose-manager image
+  hosts: "{{ cm_hosts | default('compose_manager') }}"
+  become: true
+  serial: "{{ cm_serial | default(1) }}"
+  gather_facts: false
+
+  vars:
+    cm_image_repo: registry.rp.vincze.work/compose-manager
+    cm_image: "{{ cm_image_repo }}:{{ cm_version }}"
+    cm_project: compose-manager
+    cm_project_dir: /docker-compose
+    cm_compose_file: "{{ cm_project_dir }}/docker-compose-compose-manager.yaml"
+    # "docker compose" works too if the compose plugin is used instead of the binary
+    cm_compose_cmd: docker-compose
+    cm_force_restart: false
+    # image line of the compose file: "image: <repo>[:tag]", optionally quoted
+    cm_image_regex: >-
+      ^(\s*image:\s*)["']?{{ cm_image_repo | regex_escape }}(:[^\s"'#]+)?["']?[ \t]*$
+
+  tasks:
+    - name: Check that cm_version is set
+      ansible.builtin.assert:
+        that:
+          - cm_version is defined
+          - cm_version | string | length > 0
+        fail_msg: "Set the new tag: -e cm_version=v2.3.0"
+      run_once: true
+
+    - name: Read compose file
+      ansible.builtin.slurp:
+        src: "{{ cm_compose_file }}"
+      register: cm_file
+
+    - name: Find current image
+      ansible.builtin.set_fact:
+        cm_current_image: >-
+          {{ (cm_file.content | b64decode)
+             | regex_search(cm_image_regex, multiline=true)
+             | default('', true)
+             | regex_replace('^\s*image:\s*', '') | regex_replace('[\s"\']', '') }}
+
+    - name: Fail if the image line was not found
+      ansible.builtin.assert:
+        that: cm_current_image | length > 0
+        fail_msg: "No 'image: {{ cm_image_repo }}[:tag]' line in {{ cm_compose_file }}"
+        quiet: true
+
+    - name: Show versions
+      ansible.builtin.debug:
+        msg: "{{ cm_current_image }} -> {{ cm_image }}"
+
+    # Pull before touching anything: if the tag doesn't exist, nothing changes.
+    - name: Pull new image
+      ansible.builtin.command:
+        argv: [docker, pull, "{{ cm_image }}"]
+      register: cm_pull
+      changed_when: "'Downloaded newer image' in cm_pull.stdout"
+      when: cm_current_image != cm_image or cm_force_restart | bool
+
+    - name: Replace image in compose file
+      ansible.builtin.replace:
+        path: "{{ cm_compose_file }}"
+        regexp: "{{ cm_image_regex }}"
+        replace: '\g<1>{{ cm_image }}'
+        backup: true
+      register: cm_replace
+
+    - name: Recreate project
+      when: cm_replace is changed or cm_force_restart | bool
+      block:
+        - name: Compose down
+          ansible.builtin.command:
+            argv: "{{ cm_compose_cmd.split() + cm_compose_args + ['down'] }}"
+
+        - name: Compose up -d
+          ansible.builtin.command:
+            argv: "{{ cm_compose_cmd.split() + cm_compose_args + ['up', '-d'] }}"
+
+        - name: Wait until the container is running with the new image
+          ansible.builtin.command:
+            argv: [docker, inspect, -f, "{{ '{{.State.Status}} {{.Config.Image}}' }}", "{{ cm_project }}"]
+          register: cm_state
+          changed_when: false
+          until: cm_state.stdout == 'running ' ~ cm_image
+          retries: 15
+          delay: 2
+          when: not ansible_check_mode
+      vars:
+        cm_compose_args:
+          - -p
+          - "{{ cm_project }}"
+          - -f
+          - "{{ cm_compose_file }}"
+          - --project-directory
+          - "{{ cm_project_dir }}"

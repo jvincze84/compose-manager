@@ -658,6 +658,17 @@ const CodeEditor = (() => {
     ["keyup", "click", "select", "input"].forEach((ev) => ta.addEventListener(ev, cursor));
     ["keyup", "mouseup", "touchend", "select", "selectionchange"].forEach((ev) => ta.addEventListener(ev, selSchedule));
     document.addEventListener("selectionchange", () => { if (document.activeElement === ta) selSchedule(); });
+    // Double-click word selection: some platforms (Windows) include the trailing
+    // whitespace; trim it so only the word itself is selected.
+    ta.addEventListener("dblclick", () => {
+      const s = ta.selectionStart;
+      let e = ta.selectionEnd;
+      while (e > s && /\s/.test(ta.value[e - 1])) e--;
+      if (e > s && e !== ta.selectionEnd) {
+        ta.setSelectionRange(s, e);
+        selSchedule();
+      }
+    });
     new ResizeObserver(sync).observe(ta);
 
     return Object.assign(ed, {
