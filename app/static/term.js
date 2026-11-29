@@ -73,7 +73,19 @@ const Term = (() => {
       this.ch = 17;
       this.ctrlOnce = false;
       this.raf = 0;
-      this.stick = true;  // follow the output (measured in write() before the DOM grows)
+      // Follow the output unless the USER scrolled away. Only scroll events that follow a user
+      // gesture (wheel / touch / drag) change the flag; content growth and our own
+      // scrollTop writes never do, so no timing race can switch the following off.
+      this.stick = true;
+      this.gestureUntil = 0;
+      const gesture = () => { this.gestureUntil = Date.now() + 1500; };  // 1.5 s covers touch momentum
+      for (const ev of ["wheel", "touchstart", "touchmove", "mousedown"]) {
+        root.addEventListener(ev, gesture, { passive: true });
+      }
+      root.addEventListener("scroll", () => {
+        if (Date.now() > this.gestureUntil) return;
+        this.stick = root.scrollHeight - root.scrollTop - root.clientHeight < this.ch * 2;
+      }, { passive: true });
       this.reset();
       this.bindInput();
       new ResizeObserver(() => this.fit()).observe(root);
@@ -168,13 +180,6 @@ const Term = (() => {
     // ------------------------------------------------------------ output
     write(data) {
       const p = this.parser;
-      // Decide "is the view at the bottom" BEFORE this output grows the scrollback. Only while
-      // no render is pending: then the DOM still matches what the user sees. (A scroll event
-      // handler is too late: it can run after the content already grew.)
-      if (!this.raf) {
-        const r = this.root;
-        this.stick = r.scrollHeight - r.scrollTop - r.clientHeight < this.ch * 2;
-      }
       for (let i = 0; i < data.length; i++) {
         const ch = data[i];
         const code = ch.charCodeAt(0);
