@@ -147,7 +147,7 @@ function serviceHtml(p) {
   if (!svcs) return `<div class="services muted">Loading…</div>`;
   if (svcs.error) return `<div class="services muted">Error: ${esc(svcs.error)}</div>`;
   if (!svcs.length) return `<div class="services muted">No containers</div>`;
-  return `<div class="services">${svcs.map((s) => {
+  return `<div class="services"><div class="svc-head">🐋 Containers:</div>${svcs.map((s) => {
     const st = s.state === "running"
       ? (s.health === "starting" ? "starting" : s.health === "unhealthy" ? "unhealthy" : "running")
       : s.state === "created" ? "starting"

@@ -116,6 +116,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
   padding: 8px 0; border-bottom: 1px dashed var(--border);
 }
 .svc:last-child { border-bottom: 0; }
+.svc-head { font-size: 0.85rem; font-weight: 600; color: var(--muted); padding: 2px 0 4px; }
 .svc-main { flex: 1; min-width: 0; }
 .svc-main .muted { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .svc .small-btn { flex: none; }
