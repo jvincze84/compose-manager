@@ -154,6 +154,20 @@ button { font: inherit; color: inherit; cursor: pointer; }
   font: var(--log-size, 12px)/1.4 ui-monospace, Menlo, Consolas, monospace; color: #cbd5e1;
   -webkit-overflow-scrolling: touch;
 }
+.logfind {
+  display: flex; align-items: center; gap: 6px; padding: 6px 12px;
+  background: var(--card); border-bottom: 1px solid var(--border);
+}
+.logfind.hidden { display: none; }
+.logfind input {
+  flex: 1; min-width: 0; background: var(--card2); color: var(--text);
+  border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; font-size: 16px;
+}
+.logfind input.bad { border-color: var(--red); }
+.logfind #log-count { font-size: 0.8rem; white-space: nowrap; }
+.logfind .tog[aria-pressed="true"] { background: var(--blue); color: #fff; }
+.logoutput mark.f { background: rgba(250, 204, 21, 0.35); color: inherit; border-radius: 2px; }
+.logoutput mark.f.cur { background: rgba(249, 115, 22, 0.8); box-shadow: 0 0 0 1px #fb923c; }
 .fsz { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 0.8rem; }
 .fsz .big { font-size: 1.15rem; }
 .fsz input { width: 110px; accent-color: var(--blue); }

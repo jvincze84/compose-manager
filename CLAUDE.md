@@ -118,6 +118,11 @@ configuration and API.
     Action output (card and editor) = `.outbox`: collapsible (▾) and closable (✕).
     Log view: font-size slider (`#log-font`, localStorage `logFont`, CSS var `--log-size`) and
     ⭳ Download (client-side Blob of the lines currently loaded, max `log.MAX`).
+    Log search (🔍 / Ctrl+F, `#log-find`): after rendering, matches are wrapped in `mark.f` by DOM
+    walking (`logHighlight`; new lines are highlighted in a temp node before append), `logFind` holds
+    regex / marks / current; case + regex toggles, Enter / Shift+Enter = next / prev, max 5000 marks.
+    Matches spanning two text nodes (the `svc |` prefix span) are not found. Test: `tests/browser/log-search.test.mjs`
+    (needs a running instance with a project that has logs; `run.sh` runs it after `exec-follow`, which needs `cmtest`).
     Container rows: ↻ (`crestart`, `state.busyCtr`), `>_` (`exec`, running only), Log.
   - `files.js`: editor overlay (`#editor`, global `ed` object) = file browser
     (`#ed-tree`: side panel ≥ 900 px, overlay on phones) + code editor + backups panel

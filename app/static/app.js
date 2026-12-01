@@ -435,6 +435,104 @@ function colorize(line) {
   return html;
 }
 
+// --- search in the log: matches are wrapped in <mark class="f"> after rendering
+const logFind = { re: null, marks: [], cur: -1, MAX: 5000 };
+
+function logUnmark(root) {
+  root.querySelectorAll("mark.f").forEach((m) => m.replaceWith(document.createTextNode(m.textContent)));
+  root.normalize();
+}
+
+function logHighlight(root) {
+  const re = logFind.re;
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  for (let n = w.nextNode(); n; n = w.nextNode()) nodes.push(n);
+  let made = 0;
+  for (const n of nodes) {
+    if (made >= logFind.MAX) break;
+    const t = n.nodeValue;
+    re.lastIndex = 0;
+    let last = 0, m, frag = null;
+    while ((m = re.exec(t)) && made < logFind.MAX) {
+      if (!m[0]) { re.lastIndex++; continue; }
+      frag = frag || document.createDocumentFragment();
+      frag.append(t.slice(last, m.index));
+      const mk = document.createElement("mark");
+      mk.className = "f";
+      mk.textContent = m[0];
+      frag.append(mk);
+      last = m.index + m[0].length;
+      made++;
+    }
+    if (frag) { frag.append(t.slice(last)); n.replaceWith(frag); }
+  }
+}
+
+function logFindBuild() {
+  const q = $("#log-q").value;
+  const input = $("#log-q");
+  input.classList.remove("bad");
+  if (!q) return null;
+  try {
+    const src = $("#log-re").getAttribute("aria-pressed") === "true" ? q : q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(src, $("#log-case").getAttribute("aria-pressed") === "true" ? "g" : "gi");
+  } catch { input.classList.add("bad"); return null; }
+}
+
+function logFindUpdateCount() {
+  const n = logFind.marks.length;
+  $("#log-count").textContent = !logFind.re ? "" : !n ? "0" : `${logFind.cur + 1}/${n}${n >= logFind.MAX ? "+" : ""}`;
+}
+
+// re-collect the marks (keeps the current one if it still exists)
+function logFindRefresh(jump) {
+  const out = $("#log-output");
+  const prev = logFind.marks[logFind.cur];
+  logFind.marks = [...out.querySelectorAll("mark.f")];
+  logFind.cur = prev ? logFind.marks.indexOf(prev) : -1;
+  if (logFind.cur < 0 && logFind.marks.length && jump) logFind.cur = logFind.marks.length - 1;
+  logFindShow(jump);
+}
+
+function logFindShow(scroll) {
+  logFind.marks.forEach((m) => m.classList.remove("cur"));
+  const m = logFind.marks[logFind.cur];
+  if (m) {
+    m.classList.add("cur");
+    if (scroll) m.scrollIntoView({ block: "center", inline: "nearest" });
+  }
+  logFindUpdateCount();
+}
+
+function logFindRun() {
+  const out = $("#log-output");
+  logUnmark(out);
+  logFind.re = logFindBuild();
+  logFind.marks = []; logFind.cur = -1;
+  if (logFind.re) { logHighlight(out); logFindRefresh(true); } else logFindUpdateCount();
+}
+
+function logFindStep(dir) {
+  const n = logFind.marks.length;
+  if (!n) return;
+  logFind.cur = (logFind.cur + dir + n) % n;
+  logFindShow(true);
+}
+
+function logFindOpen() {
+  $("#log-find").classList.remove("hidden");
+  $("#log-q").focus();
+  $("#log-q").select();
+}
+
+function logFindClose() {
+  $("#log-find").classList.add("hidden");
+  logUnmark($("#log-output"));
+  logFind.re = null; logFind.marks = []; logFind.cur = -1;
+  $("#log-count").textContent = "";
+}
+
 function atBottom(el) {
   return el.scrollHeight - el.scrollTop - el.clientHeight < 40;
 }
@@ -444,6 +542,7 @@ function startLogStream() {
   const out = $("#log-output");
   out.innerHTML = "";
   log.lines = 0;
+  logFind.marks = []; logFind.cur = -1;
   const params = new URLSearchParams({
     tail: $("#log-tail").value,
     follow: $("#log-follow").checked ? "true" : "false",
@@ -461,7 +560,13 @@ function startLogStream() {
     scheduled = false;
     if (!buf.length) return;
     const stick = atBottom(out);
-    out.insertAdjacentHTML("beforeend", buf.map(colorize).join("\n") + "\n");
+    const html = buf.map(colorize).join("\n") + "\n";
+    if (logFind.re) {
+      const tmp = document.createElement("div");
+      tmp.innerHTML = html;
+      logHighlight(tmp);
+      out.append(...tmp.childNodes);
+    } else out.insertAdjacentHTML("beforeend", html);
     log.lines += buf.length;
     buf = [];
     // drop old lines when there are too many
@@ -470,6 +575,7 @@ function startLogStream() {
       out.innerHTML = all.slice(all.length - log.MAX).join("\n");
       log.lines = log.MAX;
     }
+    if (logFind.re) logFindRefresh(false);
     if (stick) out.scrollTop = out.scrollHeight;
   };
 
@@ -509,6 +615,8 @@ async function openLogs(name, service = "") {
 
 function closeLogs(fromPopstate = false) {
   if (log.es) { log.es.close(); log.es = null; }
+  logFindClose();
+  $("#log-q").value = "";
   $("#logview").classList.add("hidden");
   $("#logview").setAttribute("aria-hidden", "true");
   document.body.style.overflow = "";
@@ -580,6 +688,24 @@ $("#log-download").addEventListener("click", () => {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+});
+$("#log-search-btn").addEventListener("click", () => {
+  if ($("#log-find").classList.contains("hidden")) logFindOpen(); else logFindClose();
+});
+$("#log-find-close").addEventListener("click", logFindClose);
+$("#log-q").addEventListener("input", logFindRun);
+$("#log-case").addEventListener("click", (e) => { const b = e.currentTarget; b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") !== "true"); logFindRun(); });
+$("#log-re").addEventListener("click", (e) => { const b = e.currentTarget; b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") !== "true"); logFindRun(); });
+$("#log-next").addEventListener("click", () => logFindStep(1));
+$("#log-prev").addEventListener("click", () => logFindStep(-1));
+$("#log-q").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); logFindStep(e.shiftKey ? -1 : 1); }
+  else if (e.key === "Escape") { e.preventDefault(); logFindClose(); }
+});
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f" && !$("#logview").classList.contains("hidden")) {
+    e.preventDefault(); logFindOpen();
+  }
 });
 $("#log-bottom").addEventListener("click", () => { const o = $("#log-output"); o.scrollTop = o.scrollHeight; });
 // the Android "back" button closes the log view / editor / shell

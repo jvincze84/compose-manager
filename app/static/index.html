@@ -45,10 +45,20 @@
         <strong id="log-project"></strong>
         <select id="log-service"><option value="">all services</option></select>
       </div>
+      <button id="log-search-btn" class="icon-btn" aria-label="Search" title="Search (Ctrl+F)">🔍</button>
       <select id="log-tail" title="Number of lines">
         <option>100</option><option selected>200</option><option>500</option><option>2000</option>
       </select>
     </header>
+    <div id="log-find" class="logfind hidden">
+      <input id="log-q" type="search" placeholder="Search in log…" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Search in log">
+      <span id="log-count" class="muted"></span>
+      <button id="log-prev" class="small-btn" title="Previous (Shift+Enter)" aria-label="Previous match">↑</button>
+      <button id="log-next" class="small-btn" title="Next (Enter)" aria-label="Next match">↓</button>
+      <button id="log-case" class="small-btn tog" title="Match case" aria-pressed="false">Aa</button>
+      <button id="log-re" class="small-btn tog" title="Regular expression" aria-pressed="false">.*</button>
+      <button id="log-find-close" class="small-btn" title="Close (Esc)" aria-label="Close search">✕</button>
+    </div>
     <pre id="log-output" class="logoutput"></pre>
     <footer class="logfoot">
       <label><input type="checkbox" id="log-follow" checked> Follow</label>
