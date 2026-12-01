@@ -31,6 +31,11 @@ configuration and API.
     `compose ls` status (`summarize_status`) if inspect fails.
   - `collect_stats()` → one `docker ps` + one `docker stats --no-stream` (~2 s) for all
     containers, grouped by compose label, cached `STATS_CACHE_SEC` behind an asyncio lock.
+  - Node bar: `GET /api/node` (no docker call) → host CPU % from `/proc/stat` deltas between
+    requests (`_cpu_prev`; fresh 0.5 s sample if none in the last 120 s), `os.getloadavg()`,
+    `/proc/meminfo` (total − available), `os.statvfs(HOST_DISK_PATH)` (df-style %). `/proc` is
+    not namespaced, so these are host values. Host `/` is mounted at `/host/root` ro +
+    `bind.recursive: disabled`; missing → container `/` (`disk.host: false`).
   - Actions: `start` = `up -d --remove-orphans` with `-f` files if all config files are
     readable in the container, else `compose start`. `stop`/`restart` = plain compose.
     Stopping `SELF_PROJECT` is refused.
@@ -123,6 +128,8 @@ configuration and API.
     regex / marks / current; case + regex toggles, Enter / Shift+Enter = next / prev, max 5000 marks.
     Matches spanning two text nodes (the `svc |` prefix span) are not found. Test: `tests/browser/log-search.test.mjs`
     (needs a running instance with a project that has logs; `run.sh` runs it after `exec-follow`, which needs `cmtest`).
+    Bottom `#nodebar` (fixed, z 5, under the overlays): `loadNode()` runs with `loadProjects()`;
+    `.projects` bottom padding and the toast position leave room for it.
     Container rows: ↻ (`crestart`, `state.busyCtr`), `>_` (`exec`, running only), Log.
   - `files.js`: editor overlay (`#editor`, global `ed` object) = file browser
     (`#ed-tree`: side panel ≥ 900 px, overlay on phones) + code editor + backups panel
@@ -218,7 +225,8 @@ configuration and API.
   is pinned explicitly because older versions have known CVEs (checked with pip-audit).
 - `docker-compose.yml`: mounts docker.sock and `/opt`, `/home` read-only **at the same
   path** (needed for `up -d` with the original compose files). Port `${PORT:-8095}`.
-  `${COMPOSE_DIR:-/docker-compose}` is mounted **read-write**, same path.
+  `${COMPOSE_DIR:-/docker-compose}` is mounted **read-write**, same path. Host `/` →
+  `/host/root` read-only, non-recursive (only for the "Disk /" statvfs).
 
 ## Host environment (as of 2026-11)
 

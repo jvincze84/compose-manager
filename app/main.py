@@ -1420,6 +1420,77 @@ async def api_stats():
     return await collect_stats()
 
 
+# --------------------------------------------------------------- node (host) stats
+# /proc/stat, /proc/meminfo and the load average are not namespaced: inside the
+# container they show the host. The host's "/" is visible through a non-recursive
+# read-only bind mount (docker-compose.yml); without it the container's own "/"
+# is measured (usually the filesystem of /var/lib/docker).
+HOST_DISK_PATH = os.environ.get("HOST_DISK_PATH", "/host/root").strip() or "/host/root"
+_cpu_prev: dict = {"t": 0.0, "idle": 0, "total": 0}
+
+
+def read_cpu_times() -> tuple[int, int]:
+    with open("/proc/stat") as f:
+        parts = f.readline().split()
+    vals = [int(p) for p in parts[1:9]]  # user nice system idle iowait irq softirq steal
+    return vals[3] + vals[4], sum(vals)  # idle + iowait, total
+
+
+def read_meminfo() -> tuple[int, int]:
+    mem = {}
+    with open("/proc/meminfo") as f:
+        for line in f:
+            key, _, rest = line.partition(":")
+            if key in ("MemTotal", "MemAvailable"):
+                mem[key] = int(rest.split()[0]) * 1024
+    return mem["MemTotal"], mem["MemAvailable"]
+
+
+async def node_cpu() -> float | None:
+    """CPU usage (0-100 %, all cores) since the previous call; a fresh 0.5 s sample
+    when there is no recent previous one."""
+    try:
+        idle, total = read_cpu_times()
+        now = time.monotonic()
+        if now - _cpu_prev["t"] > 120 or total <= _cpu_prev["total"]:
+            await asyncio.sleep(0.5)
+            _cpu_prev.update(t=now, idle=idle, total=total)
+            idle, total = read_cpu_times()
+            now = time.monotonic()
+        d_total = total - _cpu_prev["total"]
+        d_idle = idle - _cpu_prev["idle"]
+        _cpu_prev.update(t=now, idle=idle, total=total)
+        return max(0.0, min(100.0, 100 * (1 - d_idle / d_total))) if d_total > 0 else 0.0
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+@app.get("/api/node")
+async def api_node():
+    data: dict = {"cpu": await node_cpu(), "ncpu": os.cpu_count() or 0}
+    try:
+        data["load"] = [round(x, 2) for x in os.getloadavg()]
+    except OSError:
+        data["load"] = None
+    try:
+        total, avail = read_meminfo()
+        data["mem"] = {"total": total, "used": total - avail, "pct": 100 * (total - avail) / total}
+    except (OSError, ValueError, KeyError, ZeroDivisionError):
+        data["mem"] = None
+    path = HOST_DISK_PATH if os.path.isdir(HOST_DISK_PATH) else "/"
+    try:
+        s = os.statvfs(path)
+        total = s.f_blocks * s.f_frsize
+        used = (s.f_blocks - s.f_bfree) * s.f_frsize
+        # like df: used / (used + available to non-root)
+        base = used + s.f_bavail * s.f_frsize
+        data["disk"] = {"total": total, "used": used, "pct": 100 * used / base if base else 0,
+                        "host": path != "/"}
+    except OSError:
+        data["disk"] = None
+    return data
+
+
 # ------------------------------------------------------------------------ static
 @app.get("/sw.js")
 async def service_worker():

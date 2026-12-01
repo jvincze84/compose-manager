@@ -32,6 +32,8 @@ Docker socket.
   `top`, `less` work; key bar for phones (Esc, Tab, Ctrl, arrows, `|`, `~` …)
 - **Live logs** (Server-Sent Events) for a whole project or a single service,
   with tail size, follow and line-wrap options and error/warning highlighting
+- **Host status bar** at the bottom: CPU, RAM and disk usage of the host's `/`
+  (tap / hover for absolute values and load average)
 - Expand / collapse all, remembered filter and open cards (localStorage)
 - Optional HTTP Basic auth
 - Configurable app name (shown when installed on the home screen)
@@ -66,6 +68,7 @@ All settings are environment variables (put them in `.env`, which
 | `BACKUP_KEEP` | `10` | Previous versions kept per edited file (see *Backups*) |
 | `EDIT_EXTENSIONS` | `yaml,yml,json,conf,cfg,cnf,ini,toml,env,txt,md,sh,cmd,bat,xml,properties,service,timer,lua,py,js,css,html,j2,tmpl,template,zone` | Extensions the editor may **write** (everything can be viewed) |
 | `EDIT_FILENAMES` | `.env,.env-*,.env.*,Caddyfile,Dockerfile,Makefile,crontab,named.conf*,db.*` | Additional editable file names (glob patterns) |
+| `HOST_DISK_PATH` | `/host/root` | Path whose filesystem is shown as "Disk /" in the bottom bar (see below); if missing, the container's own `/` is used |
 | `COMPOSE_DIR` | `/docker-compose` | Directory of `docker-compose-*.yaml` / `run-*.cmd` / `.env-*` files (see below) |
 
 ### Mounting compose files
@@ -84,6 +87,16 @@ If your compose projects live elsewhere, add those directories to `volumes`
 `.env` files next to the compose file keep working because the paths are
 identical. Variables exported only in your host shell are **not** visible
 to the container.
+
+### Host status bar
+
+CPU (`/proc/stat`), RAM (`/proc/meminfo`, `MemTotal − MemAvailable`) and the
+load average are not namespaced, so the container sees the host's values without
+any setup. For **Disk /** `docker-compose.yml` mounts the host's `/` at
+`/host/root` **read-only and non-recursively** (`bind.recursive: disabled`, needs
+Docker ≥ 25): only the root filesystem itself is visible there, other mounts
+(`/proc`, `/home`, …) appear as empty directories. Without that mount the bar shows
+the container's `/` (usually the filesystem of `/var/lib/docker`), the tooltip says so.
 
 ### Compose file directory (`COMPOSE_DIR`)
 
@@ -272,6 +285,7 @@ between that backup and the editor's current content.
 | `POST /api/exec/{id}/resize` | Terminal size `{cols, rows}` |
 | `POST /api/exec/{id}/close` | End the shell |
 | `GET /api/stats` | CPU / memory / IO per project and container |
+| `GET /api/node` | Host CPU %, load average, RAM and disk (`HOST_DISK_PATH`) usage |
 
 ## PWA / installing on a phone
 

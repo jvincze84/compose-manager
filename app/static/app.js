@@ -72,6 +72,35 @@ async function loadStats() {
   finally { statsLoading = false; }
 }
 
+// Host CPU / RAM / disk "/" in the bottom bar (/api/node, cheap: no docker call)
+let nodeLoading = false;
+function nodeStat(id, pct, text, title) {
+  const el = $(id), ok = Number.isFinite(pct);
+  const w = ok ? Math.max(0, Math.min(100, pct)) : 0;
+  const b = el.querySelector(".bar");
+  b.className = "bar" + (w > 85 ? " hi" : w > 60 ? " mid" : "");
+  b.firstElementChild.style.width = `${w}%`;
+  el.querySelector(".nval").textContent = ok ? text : "n/a";
+  el.title = ok ? title : "";
+}
+async function loadNode() {
+  if (nodeLoading) return;
+  nodeLoading = true;
+  const nb = $("#nodebar");
+  try {
+    const n = await api("api/node");
+    const load = n.load ? `, load ${n.load.join(" / ")}` : "";
+    nodeStat("#node-cpu", n.cpu ?? NaN, fmtPct(n.cpu), `CPU ${fmtPct(n.cpu)} of ${n.ncpu} cores${load}`);
+    nodeStat("#node-mem", n.mem ? n.mem.pct : NaN, n.mem ? fmtPct(n.mem.pct) : "",
+      n.mem ? `RAM ${fmtBytes(n.mem.used)} / ${fmtBytes(n.mem.total)}` : "");
+    nodeStat("#node-disk", n.disk ? n.disk.pct : NaN, n.disk ? fmtPct(n.disk.pct) : "",
+      n.disk ? `Disk ${fmtBytes(n.disk.used)} / ${fmtBytes(n.disk.total)}`
+        + (n.disk.host ? " (host /)" : " (container /, host / not mounted)") : "");
+    nb.classList.remove("stale");
+  } catch { nb.classList.add("stale"); }
+  finally { nodeLoading = false; }
+}
+
 // While a project is "starting", refresh more often so that the green
 // status shows up as soon as it has really started.
 let fastTimer = null;
@@ -90,6 +119,7 @@ async function loadProjects() {
   btn.classList.add("spin");
   try {
     loadStats(); // in parallel, not awaited (~2 s)
+    loadNode();
     state.projects = await api("api/projects");
     await Promise.all([...state.open].map(loadServices));
     $("#updated").textContent = new Date().toLocaleTimeString();

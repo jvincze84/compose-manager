@@ -27,3 +27,11 @@ services:
       # docker-compose-*.yaml / .env-* files: up/down + editing -> WRITABLE,
       # and at the same path (because of relative ./data/... bind mounts)
       - ${COMPOSE_DIR:-/docker-compose}:${COMPOSE_DIR:-/docker-compose}
+      # host "/" for the "Disk /" value of the bottom bar: read-only and NOT recursive
+      # (other mounts such as /proc, /home appear empty under it); HOST_DISK_PATH
+      - type: bind
+        source: /
+        target: /host/root
+        read_only: true
+        bind:
+          recursive: disabled
