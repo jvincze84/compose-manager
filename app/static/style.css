@@ -5,6 +5,7 @@
   --text: #e5e7eb;
   --muted: #8b93a7;
   --border: #263052;
+  --card-border: #36446f;
   --green: #22c55e;
   --yellow: #eab308;
   --red: #ef4444;
@@ -63,9 +64,11 @@ button { font: inherit; color: inherit; cursor: pointer; }
 }
 
 .card {
-  background: var(--card); border: 1px solid var(--border);
+  background: var(--card); border: 1px solid var(--card-border);
   border-radius: 14px; overflow: hidden;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 2px 8px rgba(0, 0, 0, 0.35);
 }
+.card.open { border-color: #43548a; }
 .card-head {
   display: flex; align-items: center; gap: 10px;
   padding: 14px; cursor: pointer;
