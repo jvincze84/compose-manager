@@ -1445,4 +1445,14 @@ async def index():
     return Response(page, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-cache"})
 
 
-app.mount("/", StaticFiles(directory=STATIC_DIR), name="static")
+class NoCacheStatic(StaticFiles):
+    """Always revalidate (ETag): otherwise the browser's heuristic cache can serve a stale
+    app.js next to a fresh index.html after an update."""
+
+    async def get_response(self, path, scope):
+        resp = await super().get_response(path, scope)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
+app.mount("/", NoCacheStatic(directory=STATIC_DIR), name="static")
