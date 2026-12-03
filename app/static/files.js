@@ -25,18 +25,19 @@ const cm = CodeEditor.create($("#ed-code"), edText);
 cm.onCursor = (line, col) => { $("#ed-pos").textContent = `${line}:${col}`; };
 // occurrences of the selected word (0 = none / search open)
 // tapping it (or Ctrl+Shift+L) = multi-edit: typing changes every occurrence
-let edMulti = false;
+let edMulti = false, edMultiKind = "";
 function edOccShow(n) {
   const b = $("#ed-occ");
   b.classList.toggle("hidden", !n);
   b.classList.toggle("active", edMulti);
   b.setAttribute("aria-pressed", String(edMulti));
   b.textContent = n ? `${n}× ✎` : "";
-  b.title = edMulti ? `Editing all ${n} occurrences together – Esc / tap to stop`
+  b.title = edMulti && edMultiKind === "column" ? `Column selection: editing ${n} lines together – Esc / tap to stop`
+    : edMulti ? `Editing all ${n} occurrences together – Esc / tap to stop`
     : `${n} occurrences of the selection – tap (Ctrl+Shift+L) to edit them all at once`;
 }
 cm.onSelMatches = (n) => { if (!edMulti) edOccShow(n); };
-cm.onMulti = (on, n) => { edMulti = on; edOccShow(n); };
+cm.onMulti = (on, n, kind = "") => { edMulti = on; edMultiKind = kind; edOccShow(n); };
 // keep the focus (and the phone keyboard) in the editor
 $("#ed-occ").addEventListener("pointerdown", (e) => e.preventDefault());
 $("#ed-occ").addEventListener("click", () => cm.multiEdit());

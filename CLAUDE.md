@@ -181,6 +181,13 @@ configuration and API.
     change (file load in `paint()`), caret outside all ranges (`selUpdate`), Esc, Enter,
     Tab, Ctrl+/, undo/redo, search → `multiStop()`. Painted as `mark.multi`.
     Tested in node with a fake textarea + `execCommand` stub.
+    Column selection (`col`: anchor/head line + visual column, TAB = 4, `Infinity` = line end;
+    Ctrl+Alt+arrows or Alt+Shift+arrows → `colStart` / `colMove`): `colRows()` derives each
+    line's part; native selection = the head line's part (`col.sa/sb`, any other selection
+    change ends it). `beforeinput` → `colInput` → `colEdit(ins, del)` = ONE `replace()` over
+    the lines (one undo step); plain Left/Right/Home/End = `colCaret`; copy/cut/paste events
+    handled (paste: 1 line → every row, N lines = N rows → one each). Painted as `mark.multi`;
+    `onMulti(on, n, "column")`. Test: `tests/browser/editor-column.test.mjs` (self-contained).
     Search: `search(query, {caseSens, regex})` / `findNext(dir)` / `replaceCurrent()` /
     `replaceAll()` (one `insertText` = one undo step); matches are painted as `<mark>`s
     in `.code-marks`, a transparent copy of the text under `.code-hl` (same transform),
@@ -288,6 +295,8 @@ network, repo mounted read-only; `npm install playwright` is cached in `/tmp/cm-
   `ls -la …` / `seq`, checks the terminal follows. Setup: dummy compose project `cmtest`
   (busybox `sleep 3600`) + the `cm-test` container from "Testing workflow"; to test an older
   file mount it over `/srv/app/static/<file>`. Clean up afterwards.
+- `editor-column.test.mjs` — self-contained: `editor.js` + `style.css` in a bare page; column
+  selection keys, typing / Backspace / Delete, Home / End, copy / paste, undo, Esc / click.
 - Verified: the e2e test fails on the pre-fix `term.js` and passes on the fix.
 - Add a test here when fixing a UI bug that needs a real browser. Synthetic scroll gestures:
   `page.mouse.wheel` (desktop), a dispatched `touchmove` event (phone) — Playwright's `page.click`

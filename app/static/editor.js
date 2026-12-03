@@ -5,7 +5,7 @@
 // auto-indent, list continuation, Tab / Shift+Tab block indent, Ctrl+/ comment,
 // Backspace removes one indent unit, TAB characters are flagged in YAML.
 // Selecting a word highlights its occurrences; multi-edit (Ctrl+Shift+L / multiEdit())
-// then edits all of them at once.
+// then edits all of them at once. Ctrl+Alt+arrows: column (block) selection, edits every line.
 
 const CodeEditor = (() => {
   const INDENT = "  ";
@@ -328,6 +328,7 @@ const CodeEditor = (() => {
     function paint() {
       raf = 0;
       if (multi.on && !multi.composing && !multi.syncing && ta.value !== multi.text) multiStop(false);  // e.g. file loaded
+      if (col.on && !col.busy && ta.value !== col.text) colStop(false);
       const text = ta.value;
       pre.innerHTML = (text.length > 300000 ? escH(text) : (HIGHLIGHT[ed.mode] || HIGHLIGHT.plain)(text)) + "\n ";
       const lines = text.split("\n");
@@ -374,12 +375,13 @@ const CodeEditor = (() => {
     }
     function paintMarks() {
       const search = !!find.re;
-      const list = multi.on ? multi.ranges : search ? find.matches : sel.matches.length > 1 ? sel.matches : [];
+      const list = col.on ? colRows().rows.map((r) => [r.ls + r.s, r.ls + r.e])
+        : multi.on ? multi.ranges : search ? find.matches : sel.matches.length > 1 ? sel.matches : [];
       if (!list.length) { marks.innerHTML = ""; return; }
       const text = ta.value;
       let h = "", last = 0;
       list.forEach(([s, e], i) => {
-        const cls = multi.on ? "multi" : search ? (i === find.cur ? "cur" : "") : "sel";
+        const cls = col.on || multi.on ? "multi" : search ? (i === find.cur ? "cur" : "") : "sel";
         h += escH(text.slice(last, s)) + `<mark${cls ? ` class="${cls}"` : ""}>${escH(text.slice(s, e))}</mark>`;
         last = e;
       });
@@ -428,6 +430,10 @@ const CodeEditor = (() => {
     function selUpdate() {
       sel.raf = 0;
       const v = ta.value, a = ta.selectionStart, b = ta.selectionEnd;
+      if (col.on) {    // the caret was moved / clicked elsewhere: end the column mode
+        if (!col.busy && (a !== col.sa || b !== col.sb)) colStop();
+        return;
+      }
       if (multi.on) {  // moving into another occurrence switches to it, anywhere else ends the mode
         if (multi.syncing || multi.composing) return;
         const i = multi.ranges.findIndex(([s, e]) => s <= a && b <= e);
@@ -506,6 +512,7 @@ const CodeEditor = (() => {
       multiApply(word, ta.selectionEnd - s);
     }
     function onBeforeInput(e) {
+      if (col.on) { if (!col.busy) colInput(e); return; }
       if (!multi.on || multi.syncing || multi.composing || e.inputType === "insertCompositionText") return;
       const t = e.inputType, [s, en] = multi.ranges[multi.primary];
       const a = ta.selectionStart, b = ta.selectionEnd;
@@ -532,6 +539,158 @@ const CodeEditor = (() => {
       } else { multiStop(); return; }               // line break, undo / redo, ...
       e.preventDefault();
       multiApply(nw, caret);
+    }
+
+    // ---- column (block) selection: Ctrl+Alt+arrows (or Alt+Shift+arrows) select a rectangle
+    // = lines aLine..hLine x visual columns aCol..hCol (TAB = 4 columns, Infinity = line end);
+    // typing, Backspace / Delete, paste and Tab then edit every line of it (one undo step).
+    // sa / sb = the native selection we set (the head line's part): anything else ends the mode.
+    const col = { on: false, aLine: 0, aCol: 0, hLine: 0, hCol: 0, text: "", sa: -1, sb: -1, busy: false };
+    const TAB = 4;
+    const vcol = (t, i) => {                       // visual column of char index i
+      let c = 0;
+      for (let k = 0; k < i && k < t.length; k++) c = t[k] === "\t" ? c + TAB - (c % TAB) : c + 1;
+      return c;
+    };
+    const vidx = (t, c) => {                       // char index at visual column c (clamped)
+      if (c === Infinity) return t.length;
+      let v = 0, k = 0;
+      for (; k < t.length && v < c; k++) v = t[k] === "\t" ? v + TAB - (v % TAB) : v + 1;
+      return k;
+    };
+    // the rectangle's lines: { ls: line start, t: text, s / e: selected part (char index in t) }
+    function colRows(v = ta.value) {
+      const l1 = Math.min(col.aLine, col.hLine), l2 = Math.max(col.aLine, col.hLine);
+      const c1 = Math.min(col.aCol, col.hCol), c2 = Math.max(col.aCol, col.hCol);
+      let ls = 0;
+      for (let i = 0; i < l1; i++) ls = v.indexOf("\n", ls) + 1;
+      const rows = [];
+      for (let l = l1; l <= l2; l++) {
+        let le = v.indexOf("\n", ls);
+        if (le < 0) le = v.length;
+        const t = v.slice(ls, le);
+        rows.push({ ls, t, s: vidx(t, c1), e: vidx(t, c2) });
+        ls = le + 1;
+      }
+      return { l1, c1, c2, rows };
+    }
+    const colWidth = (rows) => Math.max(0, ...rows.map((r) => vcol(r.t, r.t.length)));
+    function colStart() {
+      if (ed.readOnly) return false;
+      multiStop(false);
+      const v = ta.value, a = ta.selectionStart, b = ta.selectionEnd;
+      const back = ta.selectionDirection === "backward";
+      const at = (p) => {
+        const ls = v.lastIndexOf("\n", p - 1) + 1;
+        return [v.slice(0, ls).split("\n").length - 1, vcol(v.slice(ls, p), p - ls)];
+      };
+      [col.aLine, col.aCol] = at(back ? b : a);
+      [col.hLine, col.hCol] = at(back ? a : b);
+      col.on = true;
+      return true;
+    }
+    function colStop(repaint = true) {
+      if (!col.on) return;
+      col.on = false;
+      sel.text = "";
+      sel.matches = [];
+      ed.onMulti?.(false, 0);
+      if (repaint) { paintMarks(); selSchedule(); }
+    }
+    // after a move / edit: native selection = the head line's part, paint, scroll the head into view
+    function colShow() {
+      const v = ta.value, { l1, rows } = colRows(v);
+      const i = col.hLine - l1, h = rows[i];
+      const head = h.ls + vidx(h.t, col.hCol), other = h.ls + vidx(h.t, col.aCol);
+      col.sa = Math.min(head, other);
+      col.sb = Math.max(head, other);
+      col.text = v;
+      ta.setSelectionRange(col.sa, col.sb, head < other ? "backward" : "forward");
+      paintMarks();
+      const el = marks.querySelectorAll("mark")[i];
+      if (el) {
+        const lh = parseFloat(getComputedStyle(ta).lineHeight) || 20;
+        if (el.offsetTop < ta.scrollTop) ta.scrollTop = el.offsetTop;
+        else if (el.offsetTop + lh > ta.scrollTop + ta.clientHeight) ta.scrollTop = el.offsetTop + lh - ta.clientHeight;
+        if (el.offsetLeft < ta.scrollLeft + 8) ta.scrollLeft = Math.max(0, el.offsetLeft - ta.clientWidth / 3);
+        else if (el.offsetLeft + el.offsetWidth > ta.scrollLeft + ta.clientWidth - 8) {
+          ta.scrollLeft = el.offsetLeft + el.offsetWidth - ta.clientWidth * 2 / 3;
+        }
+      }
+      sync();
+      cursor();
+      ed.onMulti?.(true, rows.length, "column");
+    }
+    // Ctrl+Alt+arrow: move the head corner
+    function colMove(key) {
+      const v = ta.value, { rows } = colRows(v);
+      const fin = (c) => (c === Infinity ? colWidth(rows) : c);
+      if (key === "ArrowUp") col.hLine = Math.max(0, col.hLine - 1);
+      else if (key === "ArrowDown") {
+        let n = 0;
+        for (let i = v.indexOf("\n"); i >= 0; i = v.indexOf("\n", i + 1)) n++;
+        col.hLine = Math.min(n, col.hLine + 1);
+      } else if (key === "ArrowLeft") {
+        col.aCol = fin(col.aCol);
+        col.hCol = Math.max(0, fin(col.hCol) - 1);
+      } else {
+        col.aCol = fin(col.aCol);
+        col.hCol = Math.min(colWidth(rows), fin(col.hCol) + 1);
+      }
+      colShow();
+    }
+    // plain Left / Right / Home / End: move every caret (a block collapses to its edge first)
+    function colCaret(key) {
+      const { c1, c2, rows } = colRows();
+      let c;
+      if (key === "Home") c = 0;
+      else if (key === "End") c = Infinity;
+      else if (c1 !== c2) c = key === "ArrowLeft" ? c1 : c2;
+      else {
+        const f = c1 === Infinity ? colWidth(rows) : c1;
+        c = key === "ArrowLeft" ? Math.max(0, f - 1) : Math.min(colWidth(rows), f + 1);
+      }
+      col.aCol = col.hCol = c;
+      colShow();
+    }
+    // replace the block on every line with ins (a string, or one string per line); with an empty
+    // block del = "back" / "fwd" deletes one character before / after each caret (never a line break)
+    function colEdit(ins, del) {
+      const v = ta.value, { l1, c1, rows } = colRows(v);
+      const hi = col.hLine - l1;
+      let out = "", head = null;
+      rows.forEach((r, i) => {
+        const add = Array.isArray(ins) ? ins[i] : ins;
+        let a = r.s, b = r.e;
+        if (a === b && !add) {
+          if (del === "back" && a > 0) a--;
+          else if (del === "fwd" && b < r.t.length) b++;
+        }
+        const nt = r.t.slice(0, a) + add + r.t.slice(b);
+        if (i === hi) head = { t: nt, p: a + add.length, reached: vcol(r.t, r.s) >= c1, add, cut: a < r.s };
+        out += (i ? "\n" : "") + nt;
+      });
+      const spanS = rows[0].ls, last = rows[rows.length - 1], spanE = last.ls + last.t.length;
+      if (out === v.slice(spanS, spanE)) return;
+      // new column: where the head line's caret ended up (if that line is long enough)
+      const nc = c1 === Infinity ? Infinity : head.reached ? vcol(head.t, head.p)
+        : head.add ? c1 + head.add.length : del === "back" && rows.every((r) => r.s === r.e) ? Math.max(0, c1 - 1) : c1;
+      const top = ta.scrollTop, left = ta.scrollLeft;
+      col.busy = true;
+      try { replace(spanS, spanE, out); } finally { col.busy = false; }
+      ta.scrollTop = top; ta.scrollLeft = left;
+      col.aCol = col.hCol = nc;
+      colShow();
+    }
+    function colInput(e) {             // beforeinput while the column mode is on
+      const t = e.inputType;
+      if (/^insert(Text|ReplacementText)$/.test(t) && e.data && !e.data.includes("\n")) {
+        e.preventDefault();
+        colEdit(e.data);
+      } else if (t === "deleteContentBackward" || t === "deleteContentForward") {
+        e.preventDefault();
+        colEdit("", t === "deleteContentBackward" ? "back" : "fwd");
+      } else colStop();                 // composition, line break, undo, word delete, ...
     }
 
     function cursor() {
@@ -570,6 +729,24 @@ const CodeEditor = (() => {
 
     function onKey(e) {
       if (ed.readOnly) return;
+      if (/^Arrow(Up|Down|Left|Right)$/.test(e.key) && e.altKey && (e.ctrlKey || e.shiftKey) && !e.metaKey) {
+        e.preventDefault();                          // column selection
+        if (col.on || colStart()) colMove(e.key);
+        return;
+      }
+      if (col.on) {
+        const plain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); colStop(); return; }
+        if (plain && /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) { e.preventDefault(); colCaret(e.key); return; }
+        if (plain && e.key === "Tab") { e.preventDefault(); colEdit(ed.indent); return; }
+        const slash = (e.ctrlKey || e.metaKey) && (e.key === "/" || e.code === "Slash");
+        if (e.key === "Enter") { ta.setSelectionRange(ta.selectionEnd, ta.selectionEnd); colStop(false); }
+        else if (e.key === "Tab" || slash) {        // Shift+Tab / Ctrl+/ act on the block's lines
+          const { rows } = colRows(), last = rows[rows.length - 1];
+          ta.setSelectionRange(rows[0].ls, last.ls + last.t.length);
+          colStop(false);
+        }
+      }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "l") {
         e.preventDefault();
         if (!multi.on) multiStart();
@@ -643,6 +820,24 @@ const CodeEditor = (() => {
     }
 
     ta.addEventListener("beforeinput", onBeforeInput);
+    // column mode clipboard: copy / cut the block (one line per row); paste one line into every
+    // row, or as many lines as rows: one per row (anything else ends the mode, pasted normally)
+    ["copy", "cut"].forEach((ev) => ta.addEventListener(ev, (e) => {
+      if (!col.on) return;
+      const { rows } = colRows();
+      if (rows.every((r) => r.s === r.e)) return;
+      e.preventDefault();
+      e.clipboardData.setData("text/plain", rows.map((r) => r.t.slice(r.s, r.e)).join("\n"));
+      if (ev === "cut") colEdit("");
+    }));
+    ta.addEventListener("paste", (e) => {
+      if (!col.on) return;
+      const parts = (e.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n").split("\n");
+      if (parts.length > 1 && parts[parts.length - 1] === "") parts.pop();
+      const n = colRows().rows.length;
+      if (parts.length === 1 || parts.length === n) { e.preventDefault(); colEdit(parts.length === 1 ? parts[0] : parts); }
+      else colStop();
+    });
     ta.addEventListener("input", () => {
       if (multi.on && !multi.syncing && !multi.composing && ta.value !== multi.text) multiFromDiff();
     });
@@ -683,7 +878,7 @@ const CodeEditor = (() => {
     return Object.assign(ed, {
       setMode(m) { ed.mode = HIGHLIGHT[m] ? m : "plain"; refresh(); },
       setIndent(u) { ed.indent = u || INDENT; },
-      setReadOnly(on) { if (on) multiStop(); ed.readOnly = on; ta.readOnly = on; root.classList.toggle("readonly", on); },
+      setReadOnly(on) { if (on) { multiStop(); colStop(); } ed.readOnly = on; ta.readOnly = on; root.classList.toggle("readonly", on); },
       setError(line) { ed.errLine = line || 0; refresh(); },
       setWrap(on) { root.classList.toggle("wrap", on); refresh(); },
       gotoLine(n) {
@@ -697,9 +892,10 @@ const CodeEditor = (() => {
       },
       refresh: paint,
       // query "" closes the search; returns { active, count, index, capped } or { error }
-      multiEdit() { return multi.on ? (multiStop(), false) : multiStart(); },
+      multiEdit() { return col.on ? (colStop(), false) : multi.on ? (multiStop(), false) : multiStart(); },
       search(query, { caseSens = false, regex = false } = {}) {
         multiStop(false);
+        colStop(false);
         find.regex = regex;
         find.from = ta.selectionStart;
         if (!query) find.re = null;

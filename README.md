@@ -158,6 +158,14 @@ A full-screen editor with a **file browser** for the whole `COMPOSE_DIR`
   occurrence (one Ctrl+Z undoes a keystroke everywhere). Tapping another
   occurrence continues there. Esc, tapping `✎` again, Enter, Tab, undo or
   moving the cursor outside the occurrences ends it.
+- **Column (block) selection:** Ctrl+Alt+arrows (or Alt+Shift+arrows, e.g. where the
+  desktop uses Ctrl+Alt+arrows for workspaces) select a rectangle starting at the
+  cursor; typing, Backspace / Delete, Tab and paste then edit every line of it
+  (one Ctrl+Z undoes it). Left / Right move all cursors, Home / End put them at
+  the start / end of every line. Ctrl+C / Ctrl+X copy / cut the block; pasting as
+  many lines as the block has puts one on each line. Shift+Tab and Ctrl+/ act on
+  the block's lines. Esc, Enter, undo or clicking elsewhere ends it. TABs count
+  as 4 columns.
 - **✓ Check** validates without saving: `docker compose config -q` for files
   used by a stack (`-f` / `--env-file`), YAML parse for other `.yaml/.yml`,
   JSON parse for `.json`. Errors mark and jump to the offending line. Saving
