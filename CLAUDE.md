@@ -213,7 +213,13 @@ configuration and API.
     scroll it into view); `keySeq()` for special keys / Ctrl / Alt (AltGr = plain
     char, Hungarian layout!), printable text via the `input` event **diffed against
     a 2-space sentinel** (works with IME / autocorrect / Backspace on phone
-    keyboards). Test logic in node with DOM stubs (feed `write()`, dump `buf.lines`).
+    keyboards). Clipboard: mouse selection (mouseup, button 0) → `copySelection()` =
+    `execCommand("copy")` (works on plain HTTP) with a document `copy` listener that supplies
+    `selectionText()` (row padding trimmed), `clipboard.writeText` fallback; right click
+    (`contextmenu`, only if the last `pointerType` was mouse and no Shift: phone long press
+    keeps the native menu) → `pasteClipboard()` (`clipboard.readText`, secure context only);
+    feedback via the `onNotice` option (→ `toast`). Test: `tests/browser/term-clipboard.test.mjs`.
+    Test logic in node with DOM stubs (feed `write()`, dump `buf.lines`).
   - `exec.js`: the `#termview` overlay (`openExec` / `closeExec`, back button via
     `history.state.exec`), SSE + ordered/coalesced input POSTs, resize debounce,
     key bar (`#term-keys`, pointerdown cancelled to keep the keyboard open; sticky
@@ -295,6 +301,9 @@ network, repo mounted read-only; `npm install playwright` is cached in `/tmp/cm-
   `ls -la …` / `seq`, checks the terminal follows. Setup: dummy compose project `cmtest`
   (busybox `sleep 3600`) + the `cm-test` container from "Testing workflow"; to test an older
   file mount it over `/srv/app/static/<file>`. Clean up afterwards.
+- `term-clipboard.test.mjs` — self-contained: `term.js` + `style.css`; mouse-drag selection is
+  auto-copied (trimmed), Ctrl+C, right-click paste (+ bracketed), Shift+right click / touch
+  long press keep the native menu. Clipboard permissions granted on the context.
 - `editor-column.test.mjs` — self-contained: `editor.js` + `style.css` in a bare page; column
   selection keys, typing / Backspace / Delete, Home / End, copy / paste, undo, Esc / click.
 - Verified: the e2e test fails on the pre-fix `term.js` and passes on the fix.

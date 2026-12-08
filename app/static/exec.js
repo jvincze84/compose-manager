@@ -25,6 +25,7 @@ function execTerm() {
       }, 150);
     },
     onCtrl: (on) => $("#term-keys [data-key=ctrl]").classList.toggle("active", on),
+    onNotice: (msg, isErr) => toast(msg, isErr),
   });
   return ex.term;
 }
@@ -157,10 +158,7 @@ $("#term-keys").addEventListener("click", (e) => {
   const k = b.dataset.key;
   if (k === "ctrl") ex.term.setCtrl(!ex.term.ctrlOnce);
   else if (k === "paste") {
-    // needs a secure context (HTTPS / localhost) and the user's permission
-    navigator.clipboard?.readText().then((t) => { if (t) ex.term.paste(t); })
-      .catch(() => toast("Clipboard not available (HTTPS + permission needed)", true));
-    if (!navigator.clipboard) toast("Clipboard not available (HTTPS needed)", true);
+    ex.term.pasteClipboard();
   } else {
     const seq = TERM_KEYS[k];
     ex.term.send(Array.isArray(seq) ? seq[ex.term.modes.appCursor ? 1 : 0] : seq);

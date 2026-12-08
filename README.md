@@ -215,8 +215,11 @@ pseudo-terminal inside the app (`TERM=xterm-256color`).
   (key bar) changes the font size (remembered).
 - Phones: tap the terminal to bring up the keyboard; the key bar adds Esc,
   Tab, a sticky **Ctrl** (applies to the next key), ^C, ^D, arrows and a few
-  symbols, and **Paste** (clipboard; needs HTTPS). Desktop: Ctrl+C copies
-  when text is selected, otherwise it is sent to the shell; Ctrl+V pastes.
+  symbols, and **Paste** (clipboard; needs HTTPS). Desktop: selecting text
+  with the mouse copies it to the clipboard automatically (trailing blanks
+  trimmed), **right click pastes** (needs HTTPS / localhost and the browser's
+  clipboard permission; Shift+right click opens the normal menu). Ctrl+C
+  copies when text is selected, otherwise it is sent to the shell; Ctrl+V pastes.
 - Output streams over SSE, keystrokes are sent with POST — plain HTTP, so
   basic auth and reverse proxies need no WebSocket setup.
 - The shell is ended when you close the view, close the tab, or after 60 s

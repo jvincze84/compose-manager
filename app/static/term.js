@@ -54,11 +54,12 @@ const Term = (() => {
   }
 
   class Term {
-    constructor(root, { onData = () => {}, onResize = () => {}, onCtrl = () => {} } = {}) {
+    constructor(root, { onData = () => {}, onResize = () => {}, onCtrl = () => {}, onNotice = () => {} } = {}) {
       this.root = root;
       this.onData = onData;
       this.onResize = onResize;
       this.onCtrl = onCtrl;  // sticky Ctrl (key bar) changed
+      this.onNotice = onNotice;  // (message, isError): clipboard feedback
       root.classList.add("term");
       root.innerHTML = '<div class="term-sb"></div><div class="term-screen"></div>' +
         '<textarea class="term-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" ' +
@@ -654,11 +655,56 @@ const Term = (() => {
       ta.addEventListener("blur", () => this.root.classList.remove("focus"));
       ta.addEventListener("focus", () => { this.root.classList.add("focus"); clear(); });
       // tap / click focuses the input, unless text is being selected (copy)
-      this.root.addEventListener("mouseup", () => { if (!String(window.getSelection())) this.focus(); });
+      this.root.addEventListener("mouseup", (e) => {
+        if (!String(window.getSelection())) this.focus();
+        else if (e.button === 0) this.copySelection();  // mouse selection = copy (like xterm)
+      });
+      // any copy of the terminal's text (auto-copy, Ctrl+C, menu): without the row padding
+      document.addEventListener("copy", (e) => {
+        const t = this.selectionText();
+        if (!t || !e.clipboardData) return;
+        e.preventDefault();
+        e.clipboardData.setData("text/plain", t);
+      });
+      // right click = paste from the clipboard. Phones: a long press also fires contextmenu,
+      // that keeps the native menu (as does Shift+right click).
+      this.root.addEventListener("pointerdown", (e) => { this.pointerType = e.pointerType; }, { passive: true });
+      this.root.addEventListener("contextmenu", (e) => {
+        if (this.pointerType !== "mouse" || e.shiftKey) return;
+        e.preventDefault();
+        this.pasteClipboard();
+      });
       this.root.addEventListener("touchend", () => { if (!String(window.getSelection())) this.focus(); });
     }
 
     focus() { this.input.focus({ preventScroll: true }); }
+
+    // selected text inside the terminal, trailing blanks of each row removed ("" = none)
+    selectionText() {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !this.root.contains(sel.anchorNode) || !this.root.contains(sel.focusNode)) return "";
+      return String(sel).split("\n").map((l) => l.replace(/[ \u00a0]+$/, "")).join("\n").replace(/\n+$/, "");
+    }
+
+    // execCommand("copy") works on plain HTTP too (the copy listener supplies the text);
+    // the async Clipboard API is the fallback
+    copySelection() {
+      const t = this.selectionText();
+      if (!t) return;
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch { ok = false; }
+      if (ok) return this.onNotice("Copied to clipboard");
+      if (!navigator.clipboard?.writeText) return this.onNotice("Clipboard not available", true);
+      navigator.clipboard.writeText(t).then(() => this.onNotice("Copied to clipboard"),
+        () => this.onNotice("Copy failed (clipboard permission)", true));
+    }
+
+    // reading the clipboard needs a secure context (HTTPS / localhost) and the user's permission
+    pasteClipboard() {
+      if (!navigator.clipboard?.readText) return this.onNotice("Clipboard not available (HTTPS needed)", true);
+      navigator.clipboard.readText().then((t) => { if (t) this.paste(t); this.focus(); },
+        () => this.onNotice("Clipboard not available (HTTPS + permission needed)", true));
+    }
   }
 
   function ctrlChar(k) {
