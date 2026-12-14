@@ -9,7 +9,7 @@ const state = {
   services: {},   // name -> [service]
   busy: {},       // name -> action
   busyCtr: {},    // container name -> true (container restart running)
-  output: {},     // name -> {ok, text}
+  output: {},     // name -> {ok, text, title, running, collapsed; follow, top = scroll state}
   filter: "",
   stateFilter: localStorage.getItem("stateFilter") || "all",
   stats: null,    // /api/stats response
@@ -266,6 +266,70 @@ function visibleProjects() {
   return searchedProjects().filter((p) => !pred || pred(p));
 }
 
+// Update the children of `cur` to match `next`, reusing the existing elements: replacing them
+// (innerHTML) would reset the scroll position and abort a running touch scroll.
+// Elements with data-key are matched by key, the others by position.
+const keyOf = (n) => n.dataset?.key;
+function morphChildren(cur, next) {
+  const wanted = new Set([...next.children].map(keyOf).filter(Boolean));
+  const byKey = new Map();
+  for (const el of [...cur.children]) {
+    const k = keyOf(el);
+    if (!k) continue;
+    if (wanted.has(k)) byKey.set(k, el); else el.remove();
+  }
+  let at = cur.firstChild;
+  for (const n of [...next.childNodes]) {
+    const k = keyOf(n);
+    let old = null;
+    if (k) {
+      old = byKey.get(k);
+      // drop leftovers in front of it rather than moving it (moving resets the scroll position)
+      while (old && at && at !== old && !keyOf(at)) { const x = at; at = at.nextSibling; x.remove(); }
+    } else if (at && !keyOf(at) && at.nodeName === n.nodeName) old = at;
+    if (!old) { cur.insertBefore(n, at); continue; }
+    if (old === at) at = at.nextSibling; else cur.insertBefore(old, at);
+    morph(old, n);
+  }
+  while (at) { const x = at; at = at.nextSibling; x.remove(); }
+}
+
+function morph(old, n) {
+  if (old.isEqualNode(n)) return;
+  if (old.nodeType !== Node.ELEMENT_NODE) { old.nodeValue = n.nodeValue; return; }
+  for (const a of [...old.attributes]) if (!n.hasAttribute(a.name)) old.removeAttribute(a.name);
+  for (const a of n.attributes) if (old.getAttribute(a.name) !== a.value) old.setAttribute(a.name, a.value);
+  morphChildren(old, n);
+}
+
+function setProjectsHtml(html) {
+  const t = document.createElement("template");
+  t.innerHTML = html;
+  morphChildren($("#projects"), t.content);
+}
+
+// Output boxes: the scroll state lives in state.output[name]. `follow` = stick to the bottom;
+// any scroll up by the user ends it, reaching the bottom turns it on again.
+function outputScrolled(el) {
+  const out = state.output[el.dataset.name];
+  if (!out || !el.clientHeight) return;  // collapsed
+  const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+  if (gap <= 1) out.follow = true;
+  else if (el.scrollTop < (out.top || 0)) out.follow = false;
+  else if (gap < 8) out.follow = true;
+  out.top = el.scrollTop;
+}
+
+function restoreOutputScroll() {
+  document.querySelectorAll("#projects .outbox-body").forEach((el) => {
+    const out = state.output[el.dataset.name];
+    if (!out || !el.clientHeight) return;
+    const want = out.follow ? el.scrollHeight - el.clientHeight : out.top || 0;
+    if (Math.abs(el.scrollTop - want) > 1) el.scrollTop = want;
+    out.top = el.scrollTop;
+  });
+}
+
 function render() {
   renderChips(searchedProjects());
   const list = visibleProjects();
@@ -275,15 +339,7 @@ function render() {
     $("#projects").innerHTML = `<p class="muted center">No matches</p>`;
     return;
   }
-  const scroll = {};  // running output: keep scroll position / stick to the bottom
-  document.querySelectorAll(".outbox.running .outbox-body").forEach((el) => {
-    scroll[el.dataset.name] = atBottom(el) ? -1 : el.scrollTop;
-  });
-  requestAnimationFrame(() => document.querySelectorAll(".outbox.running .outbox-body").forEach((el) => {
-    const s = scroll[el.dataset.name];
-    el.scrollTop = s === undefined || s === -1 ? el.scrollHeight : s;
-  }));
-  $("#projects").innerHTML = list.map((p) => {
+  setProjectsHtml(list.map((p) => {
     const busy = state.busy[p.name];
     const open = state.open.has(p.name);
     const out = state.output[p.name];
@@ -292,7 +348,7 @@ function render() {
     const startTitle = p.stack ? "docker compose start"
       : p.filesAvailable ? "docker compose up -d" : "docker compose start (compose file not reachable)";
     const badgeCount = p.status ? " · " + esc(p.status.replace(/[a-z]+\((\d+)\)/g, "$1").replace(/,\s*/g, "/")) : "";
-    return `<article class="card ${open ? "open" : ""}">
+    return `<article class="card ${open ? "open" : ""}" data-key="${n}">
       <div class="card-head" data-act="toggle" data-name="${n}">
         <span class="dot ${busy ? "busy" : p.state}"></span>
         <div class="card-title">
@@ -315,7 +371,7 @@ function render() {
         <button class="btn pull" data-act="pull" data-name="${n}" title="docker compose pull, then down + up -d" ${busy || p.self ? "disabled" : ""}>⤓ Pull</button>
         <button class="btn edit" data-act="edit" data-name="${n}">✎ Edit</button>
       </div>` : ""}
-      ${out ? `<div class="outbox ${out.running ? "running" : out.ok ? "ok" : "err"} ${out.collapsed ? "collapsed" : ""}">
+      ${out ? `<div class="outbox ${out.running ? "running" : out.ok ? "ok" : "err"} ${out.collapsed ? "collapsed" : ""}" data-key="output">
         <div class="outbox-head" data-act="out-toggle" data-name="${n}">
           <span class="outbox-title">${out.running ? "⏳" : out.ok ? "✓" : "✗"} ${esc(out.title || "output")}</span>
           <button class="outbox-btn" data-act="out-toggle" data-name="${n}" title="Collapse / expand">${out.collapsed ? "▸" : "▾"}</button>
@@ -325,7 +381,8 @@ function render() {
       </div>` : ""}
       ${open ? summaryHtml(p) + serviceHtml(p) : ""}
     </article>`;
-  }).join("");
+  }).join(""));
+  restoreOutputScroll();
 }
 
 // ------------------------------------------------------------------ actions
@@ -359,12 +416,14 @@ async function doAction(name, action) {
 // pull -> down -> up: NDJSON stream, live output on the card
 async function doPull(name) {
   state.busy[name] = "pull";
-  const out = state.output[name] = { ok: true, running: true, title: "pull → down → up -d", text: "" };
+  const out = state.output[name] = { ok: true, running: true, follow: true, title: "pull → down → up -d", text: "" };
   const lines = [];
   let raf = 0;
   const push = (l) => {
     lines.push(l);
-    if (lines.length > 400) lines.splice(0, lines.length - 400);
+    // dropping old lines would move the text under a user who scrolled up
+    const max = out.follow ? 400 : 5000;
+    if (lines.length > max) lines.splice(0, lines.length - max);
     out.text = lines.join("\n");
     if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); });
   };
@@ -674,6 +733,11 @@ $("#projects").addEventListener("click", (e) => {
   }
   else doAction(name, act);
 });
+
+// scroll events don't bubble -> capture
+$("#projects").addEventListener("scroll", (e) => {
+  if (e.target.classList?.contains("outbox-body")) outputScrolled(e.target);
+}, true);
 
 $("#refresh").addEventListener("click", loadProjects);
 $("#expand-all").addEventListener("click", expandAll);

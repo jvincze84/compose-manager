@@ -268,7 +268,6 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .btn.pull { color: #38bdf8; }
 .outbox.running { border-color: var(--blue); }
 .outbox.running .outbox-title { color: #60a5fa; }
-.outbox.running .outbox-body { max-height: 260px; }
 .btn.up { color: var(--green); }
 .btn.down { color: var(--red); }
 .btn.edit { color: #a78bfa; }
@@ -391,7 +390,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 }
 .outbox-btn:hover, .outbox-btn:active { background: var(--border); color: var(--text); }
 .outbox-body {
-  margin: 0; padding: 8px 10px; max-height: 200px; overflow: auto;
+  margin: 0; padding: 8px 10px; max-height: 260px; overflow: auto;
   font: 12px/1.35 ui-monospace, Menlo, Consolas, monospace;
   white-space: pre-wrap; word-break: break-all;
 }

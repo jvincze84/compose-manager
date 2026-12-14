@@ -52,8 +52,7 @@ configuration and API.
     taken down; down failure → up is still attempted. `PULL_TIMEOUT` (1800 s) for
     the pull step. The generic `/{action}` route is registered first, so it
     forwards `pull` to `api_pull`. Frontend: `doPull()` reads the stream with
-    `fetch` + reader into `state.output[name]` (`running` flag keeps the outbox
-    scrolled to the bottom across re-renders).
+    `fetch` + reader into `state.output[name]` (starts with `follow: true`).
   - File editor (`/api/fs/*`, paths relative to `COMPOSE_DIR`): `resolve_rel()` refuses
     `..`, NUL, symlinks resolving outside the root and the backup dir. Listing shows
     everything (max `LIST_LIMIT` = 2000 per dir, hides `.cm-tmp-*` and the backup dir);
@@ -111,8 +110,11 @@ configuration and API.
     `APP_NAME` / `APP_SHORT_NAME` (`{{APP_NAME}}` placeholders in `index.html`,
     HTML-escaped). Everything else in `app/static` is served by `StaticFiles`.
 - `app/static/` — plain HTML/CSS/JS, no framework, no build step.
-  - `app.js`: one global `state` object, `render()` rebuilds the project list with
-    template strings (always `esc()` user/docker data!). Event delegation via
+  - `app.js`: one global `state` object, `render()` builds the project list with
+    template strings (always `esc()` user/docker data!) and `setProjectsHtml()` / `morph()`
+    patches the existing DOM with it (cards and the output box are matched by `data-key`).
+    **Never assign `innerHTML` of the list in `render()`**: recreated elements lose their
+    scroll position and abort a touch scroll (the output boxes jumped). Event delegation via
     `data-act` attributes. `loadStats()` runs in parallel with `loadProjects()`.
     Refresh every 10 s; every 2 s while any project is `starting`.
     localStorage keys: `open`, `stateFilter`. Single-column card list.
@@ -121,6 +123,10 @@ configuration and API.
     `starting` / `problem` are hidden while empty, the file filters while no stacks exist.
     The editor UI lives in `files.js` (loaded after `app.js`, uses its globals).
     Action output (card and editor) = `.outbox`: collapsible (▾) and closable (✕).
+    Card output scroll state = `follow` / `top` in `state.output[name]` (`outputScrolled()`,
+    `restoreOutputScroll()`): any upward user scroll ends following, reaching the bottom
+    resumes it; Pull keeps 400 lines while following, 5000 while the user is scrolled up.
+    Test: `tests/browser/output-scroll.test.mjs`.
     Log view: font-size slider (`#log-font`, localStorage `logFont`, CSS var `--log-size`) and
     ⭳ Download (client-side Blob of the lines currently loaded, max `log.MAX`).
     Log search (🔍 / Ctrl+F, `#log-find`): after rendering, matches are wrapped in `mark.f` by DOM
@@ -306,6 +312,10 @@ network, repo mounted read-only; `npm install playwright` is cached in `/tmp/cm-
   long press keep the native menu. Clipboard permissions granted on the context.
 - `editor-column.test.mjs` — self-contained: `editor.js` + `style.css` in a bare page; column
   selection keys, typing / Backspace / Delete, Home / End, copy / paste, undo, Esc / click.
+- `output-scroll.test.mjs` — self-contained: the real page with a fake API; output box on the
+  cards keeps its position across refreshes, Pull follows, scroll-up during Pull (wheel / finger)
+  is left alone. Touch = CDP `Input.dispatchTouchEvent` (`synthesizeScrollGesture` does not
+  scroll with touch here); the touched point must not be under the fixed bars.
 - Verified: the e2e test fails on the pre-fix `term.js` and passes on the fix.
 - Add a test here when fixing a UI bug that needs a real browser. Synthetic scroll gestures:
   `page.mouse.wheel` (desktop), a dispatched `touchmove` event (phone) — Playwright's `page.click`
