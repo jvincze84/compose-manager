@@ -96,12 +96,13 @@ configuration and API.
     `snippetsError`). `POST …/containers/{c}/snippet {id}`: id = content hash, looked up and matched
     again on the server (changed file → 409; script text is never taken from the request).
     It starts a `SnippetJob` (asyncio task, `docker exec [-u] sh -c`, no tty) which survives client
-    disconnects on purpose; `_snippet_jobs` = latest run per (project, container), in memory, max 20;
+    disconnects on purpose; `_snippet_jobs` = id -> run, oldest first, in memory only;
+    `prune_snippet_jobs()` keeps 5 finished ones per container and 32 MiB of output in total;
     one running per container (409). Keeps the last `SNIPPET_MAX_OUTPUT` characters (`text` + `offset`).
     `GET /api/snippet-runs/{id}/stream` = SSE with the position as event id (EventSource resumes via
     `Last-Event-ID`), `POST …/stop`. Stop / optional `timeout` → `kill_marked()` (same `CM_EXEC` marker
     as shells). No default timeout (a 60 s one would have cut e.g. a registry garbage-collect).
-    `/services` has `snippetRun` (latest run) → ⏳ button, reopen after a page reload.
+    `/services` has `snippetRuns` (newest first) → ⏳ button, "Last runs" in the ⚡ dialog, reopen after a page reload.
   - Exec (shell): `POST …/containers/{c}/exec {cols, rows, shell, root, user}` (`EXEC_SHELLS`:
     auto = bash if present else sh, bash, sh; `root` → `-u 0`) → `ExecSession` in
     `_exec_sessions` (max `EXEC_MAX_SESSIONS` = 8). `docker exec -it` runs on a

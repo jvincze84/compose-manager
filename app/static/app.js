@@ -173,13 +173,14 @@ function containerButtonsHtml(p, s) {
   const locked = busy || state.busy[p.name];
   const off = locked || s.state !== "running" ? "disabled" : "";
   const data = `data-name="${esc(p.name)}" data-ctr="${esc(s.name)}"`;
+  const run = s.snippetRuns?.find((r) => r.running);
   return `${s.haproxyConfig ? `<button class="small-btn c-check" data-act="ccheck" ${data}
       title="${esc(`Check the config: haproxy -c -f ${s.haproxyConfig}`)}" ${off}>${busy === "check" ? "…" : "Check"}</button>` : ""}
     ${s.reloadSignal ? `<button class="small-btn c-reload" data-act="creload" ${data} data-signal="${esc(s.reloadSignal)}"
       title="${esc(`Reload: docker kill -s ${s.reloadSignal}`)}" ${off}>${busy === "reload" ? "…" : "Reload"}</button>` : ""}
-    ${s.snippetRun?.running ? `<button class="small-btn c-snip" data-act="snippets" ${data}
-      title="${esc(`Running: ${s.snippetRun.name} – show the output`)}" aria-label="Running snippet">⏳</button>`
-    : s.snippets?.length || s.snippetsError ? `<button class="small-btn c-snip" data-act="snippets" ${data}
+    ${run ? `<button class="small-btn c-snip" data-act="snippets" ${data}
+      title="${esc(`Running: ${run.name} – show the output`)}" aria-label="Running snippet">⏳</button>`
+    : s.snippets?.length || s.snippetsError || s.snippetRuns?.length ? `<button class="small-btn c-snip" data-act="snippets" ${data}
       title="Snippets (snippets.yaml)" aria-label="Snippets" ${off}>⚡</button>` : ""}
     <button class="small-btn c-restart" data-act="crestart" ${data}
       title="Restart this container" aria-label="Restart container" ${locked ? "disabled" : ""}>${busy === "restart" ? "…" : "↻"}</button>

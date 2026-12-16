@@ -547,7 +547,6 @@ async def api_services(name: str):
     services = []
     for c in containers:
         target = {"project": name, "service": c.get("Service"), "container": c.get("Name"), "image": c.get("Image")}
-        job = _snippet_jobs.get((name, c.get("Name")))
         haproxy_config, reload_signal = labels.get(c.get("Name"), ("", ""))
         services.append(
             {
@@ -563,7 +562,7 @@ async def api_services(name: str):
                 "snippets": [{k: v for k, v in s.items() if k != "match"}
                              for s in snippets if snippet_matches(s, target)],
                 "snippetsError": snippets_error,
-                "snippetRun": job.info() if job else None,  # latest run
+                "snippetRuns": [j.info() for j in snippet_runs(name, c.get("Name"))],  # newest first
             }
         )
     services.sort(key=lambda s: s["service"] or "")
@@ -968,6 +967,7 @@ class SnippetJob:
         self.id = secrets.token_urlsafe(12)
         self.project, self.container, self.snippet = project, container, snippet
         self.started = time.monotonic()
+        self.started_at = time.time()
         self.text = ""        # the last SNIPPET_MAX_OUTPUT characters of the output
         self.offset = 0       # position of text[0] in the whole output
         self.result: dict | None = None
@@ -977,7 +977,12 @@ class SnippetJob:
 
     def info(self) -> dict:
         return {"id": self.id, "name": self.snippet["name"], "running": self.result is None,
-                "ok": bool(self.result and self.result["ok"])}
+                "startedAt": round(self.started_at),
+                **(self.result or {"ok": False, "code": None, "reason": "",
+                                   "seconds": round(time.monotonic() - self.started, 1)})}
+
+    def of(self, project: str, container: str | None) -> bool:
+        return self.project == project and self.container["name"] == container
 
     def _notify(self):
         changed, self.changed = self.changed, asyncio.Event()
@@ -1029,10 +1034,28 @@ class SnippetJob:
             self.result = {"ok": code == 0, "code": code, "reason": reason,
                            "seconds": round(time.monotonic() - self.started, 1)}
             self._notify()
+            prune_snippet_jobs(self.project, self.container["name"])
 
 
-SNIPPET_MAX_JOBS = 20
-_snippet_jobs: dict[tuple[str, str], SnippetJob] = {}  # (project, container) -> its latest run
+SNIPPET_KEEP_RUNS = 5                       # finished runs kept per container ...
+SNIPPET_KEEP_TOTAL = 32 * 1024 * 1024       # ... while all outputs together are below this
+_snippet_jobs: dict[str, SnippetJob] = {}   # id -> run, oldest first; in memory only
+
+
+def snippet_runs(project: str, container: str | None) -> list[SnippetJob]:
+    """Runs of a container, newest first."""
+    return [j for j in reversed(_snippet_jobs.values()) if j.of(project, container)]
+
+
+def prune_snippet_jobs(project: str, container: str) -> None:
+    for j in [j for j in snippet_runs(project, container) if j.result][SNIPPET_KEEP_RUNS:]:
+        del _snippet_jobs[j.id]
+    total = sum(len(j.text) for j in _snippet_jobs.values())
+    for j in [j for j in _snippet_jobs.values() if j.result][:-1]:  # the newest one always stays
+        if total <= SNIPPET_KEEP_TOTAL:
+            break
+        total -= len(j.text)
+        del _snippet_jobs[j.id]
 
 
 @app.post("/api/projects/{name}/containers/{container}/snippet")
@@ -1046,21 +1069,18 @@ async def api_container_snippet(name: str, container: str, body: SnippetRun):
         raise HTTPException(409, f"{SNIPPETS_NAME} has changed – open the snippet list again")
     if c["status"] != "running":
         raise HTTPException(400, "The container is not running")
-    key = (name, c["name"])
-    if key in _snippet_jobs and not _snippet_jobs[key].result:
-        raise HTTPException(409, f"\"{_snippet_jobs[key].snippet['name']}\" is still running in this container")
-    _snippet_jobs.pop(key, None)  # re-inserted at the end: the dict is ordered by start
-    for k in [k for k, j in _snippet_jobs.items() if j.result][:max(0, len(_snippet_jobs) + 1 - SNIPPET_MAX_JOBS)]:
-        del _snippet_jobs[k]
-    job = _snippet_jobs[key] = SnippetJob(name, c, snippet)
+    if active := next((j for j in snippet_runs(name, c["name"]) if not j.result), None):
+        raise HTTPException(409, f"\"{active.snippet['name']}\" is still running in this container")
+    job = SnippetJob(name, c, snippet)
+    _snippet_jobs[job.id] = job
     return job.info()
 
 
 def snippet_job(jid: str) -> SnippetJob:
-    for job in _snippet_jobs.values():
-        if job.id == jid:
-            return job
-    raise HTTPException(404, "This run is no longer available")
+    job = _snippet_jobs.get(jid)
+    if not job:
+        raise HTTPException(404, "This run is no longer available")
+    return job
 
 
 @app.get("/api/snippet-runs/{jid}/stream")
@@ -1073,8 +1093,7 @@ async def api_snippet_stream(jid: str, request: Request):
 
     async def stream():
         nonlocal pos
-        info = {**job.info(), "container": job.container["name"], "project": job.project,
-                "seconds": round(time.monotonic() - job.started, 1)}
+        info = {**job.info(), "container": job.container["name"], "project": job.project}
         yield f"event: info\ndata: {json.dumps(info)}\n\n"
         while not await request.is_disconnected():
             changed, result, end = job.changed, job.result, job.offset + len(job.text)

@@ -258,8 +258,10 @@ Containers with a matching snippet get a **⚡** button (usable while they are r
 - **▶ Run** executes it with `sh -c` in the container and opens a window with the **live output**,
   the elapsed time and at the end the exit code. **■ Stop** ends the command in the container.
   - The command runs on the server: closing the window or the page, or losing the connection does
-    not stop it. Meanwhile the button is **⏳** and opens the output again; after it has finished,
-    ⚡ offers the output of the last run (kept in memory until the next run or an app restart).
+    not stop it. Meanwhile the button is **⏳** and opens the output again.
+  - **Last runs** in the ⚡ window lists the last 5 runs of the container (start, duration, result);
+    tap one to see its output. They are kept in memory only: an app restart clears them, and the
+    oldest ones go earlier if all outputs together exceed 32 MiB.
   - One run per container at a time; the last 1 MiB of the output is kept.
   - There is no input and no terminal. Some programs hold back (buffer) their output when it is not
     a terminal, so it arrives in larger pieces; use **>_** for those.

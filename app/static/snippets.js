@@ -3,18 +3,23 @@
 // Run = `sh -c` in the container, live output in a window (#run); >_ = typed into a shell, not started.
 // Uses the globals of app.js, files.js (jsonPost, openFileEditor, edOpen) and exec.js (openExec).
 
-const snip = { project: null, container: null, list: [], last: null };  // last = latest run
+const snip = { project: null, container: null, list: [], runs: [] };  // runs = latest runs, newest first
 
 function openSnippets(project, container) {
   const services = state.services[project];
   const s = Array.isArray(services) && services.find((x) => x.name === container);
   if (!s) return;
-  const last = s.snippetRun;
-  if (last?.running) return openRun(last.id, last.name, container);
-  Object.assign(snip, { project, container, list: s.snippets || [], last });
-  $("#snip-last").innerHTML = last ? `<span class="muted">Last run:</span> <strong>${esc(last.name)}</strong> ${last.ok ? "✓" : "✗"}
-    <button class="small-btn">Output</button>` : "";
-  $("#snip-last").classList.toggle("hidden", !last);
+  const runs = s.snippetRuns || [];
+  const active = runs.find((r) => r.running);
+  if (active) return openRun(active.id, active.name, container);
+  Object.assign(snip, { project, container, list: s.snippets || [], runs });
+  const verdict = (r) => `<span class="${r.ok ? "run-ok" : "run-err"}">${r.ok ? "✓" : "✗"} ${esc(runVerdict(r))}</span>`;
+  $("#snip-last").open = false;
+  $("#snip-last").classList.toggle("hidden", !runs.length);
+  $("#snip-last").innerHTML = runs.length ? `<summary>Last runs (${runs.length}) <span class="muted">· ${esc(runs[0].name)}</span> ${verdict(runs[0])}</summary>
+    ${runs.map((r, i) => `<button class="snip-past" data-i="${i}" title="Show the output">
+      <strong>${esc(r.name)}</strong>${verdict(r)}
+      <span class="muted">${esc(runStarted(r.startedAt))} · ${runTime(r.seconds)}</span></button>`).join("")}` : "";
   $("#snip-ctr").textContent = container;
   $("#snip-error").textContent = s.snippetsError ? `snippets.yaml:\n${s.snippetsError}` : "";
   $("#snip-error").classList.toggle("hidden", !s.snippetsError);
@@ -58,6 +63,13 @@ function runState(text, cls) {
 function runTime(sec) {
   const s = Math.floor(sec), p = (n) => String(n).padStart(2, "0");
   return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)}:${p(s % 60)}` : `${Math.floor(s / 3600)}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}`;
+}
+const runVerdict = (r) => r.reason === "timeout" ? "timed out" : r.reason || (r.ok ? "done" : `exit code ${r.code}`);
+// today: time only
+function runStarted(sec) {
+  const d = new Date(sec * 1000), time = { hour: "2-digit", minute: "2-digit", second: "2-digit" };
+  return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString(undefined, time)
+    : d.toLocaleString(undefined, { month: "short", day: "numeric", ...time });
 }
 const runTick = () => runState(`running… ${runTime((Date.now() - run.t0) / 1000)}`, "running");
 
@@ -132,8 +144,11 @@ function openRun(id, title, container) {
   runTick();
   const es = run.es = new EventSource(`api/snippet-runs/${id}/stream`);
   es.addEventListener("info", (e) => {
-    run.t0 = Date.now() - JSON.parse(e.data).seconds * 1000;
+    const info = JSON.parse(e.data);
+    $("#run-ctr").textContent = `${container} · ${runStarted(info.startedAt)}`;
     clearInterval(run.timer);
+    if (!info.running) return;  // `end` follows
+    run.t0 = Date.now() - info.seconds * 1000;
     run.timer = setInterval(runTick, 1000);
     runTick();
   });
@@ -146,7 +161,7 @@ function openRun(id, title, container) {
     const r = JSON.parse(e.data);
     runDisconnect();
     runFlush(true);
-    const verdict = r.reason === "timeout" ? "timed out" : r.reason || (r.ok ? "done" : `exit code ${r.code}`);
+    const verdict = runVerdict(r);
     runState(`${r.ok ? "✓" : "✗"} ${verdict} · ${runTime(r.seconds)}`, r.ok ? "ok" : "err");
     if (!$("#run").open) toast(`${container}: ${title}: ${verdict}`, !r.ok);
     loadProjects();
@@ -192,10 +207,12 @@ $("#run-close").addEventListener("click", () => closeRun());
 $("#run").addEventListener("cancel", (e) => { e.preventDefault(); closeRun(); });  // Esc
 $("#run").addEventListener("click", (e) => { if (e.target === e.currentTarget) closeRun(); });  // backdrop
 $("#snip-last").addEventListener("click", (e) => {
-  if (!e.target.closest("button")) return;
+  const b = e.target.closest("button");
+  if (!b) return;
+  const r = snip.runs[+b.dataset.i];
   closeSnippets(true);
   history.replaceState({ run: true }, "");
-  openRun(snip.last.id, snip.last.name, snip.container);
+  openRun(r.id, r.name, snip.container);
 });
 
 $("#snip-list").addEventListener("click", (e) => {

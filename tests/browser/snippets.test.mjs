@@ -47,8 +47,13 @@ for (const [label, opts] of [["desktop", { viewport: { width: 1000, height: 800 
   await page.goBack(); await page.waitForTimeout(300);
   check(`${label}: the back button closes the output only`, !(await page.evaluate(() => document.querySelector("#run").open)) && await page.isVisible(".card"));
   await open("web");
-  check(`${label}: the last run is offered`, (await page.textContent("#snip-last")).includes("fails ✗"));
-  await page.click("#snip-last button");
+  check(`${label}: the last run is in the summary`, /fails\s+✗ exit code 3/.test(await page.textContent("#snip-last summary")), await page.textContent("#snip-last summary"));
+  await page.click("#snip-last summary");
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/runs-${label}.png` });
+  await page.click(".snip-past >> nth=1");
+  check(`${label}: an earlier run can be opened`, (await result()).text.includes("<b>two</b>") && (await now()).title === "multi");
+  await closeRun();
+  await open("web"); await page.click("#snip-last summary"); await page.click(".snip-past >> nth=0");
   check(`${label}: its output can be opened again`, (await result()).text.includes("oops"));
   await closeRun();
 
@@ -94,7 +99,10 @@ for (const [label, opts] of [["desktop", { viewport: { width: 1000, height: 800 
   check(`${label}: a big output keeps its end`, big.state.includes("✓ done") && big.text.endsWith("\n399999\n400000\n") && big.text.length < 1.2e6 && big.gap <= 2, [big.state, big.text.length, big.gap]);
   await closeRun();
   accept = false;
-  await open("web"); await press("asks", "run"); await page.waitForTimeout(300);
+  await open("web");
+  const past = await page.$$eval(".snip-past strong", (els) => els.map((e) => e.textContent));
+  check(`${label}: the last 5 runs are kept, newest first`, JSON.stringify(past) === JSON.stringify(["big", "slow", "forever", "stream", "stream"]), past);
+  await press("asks", "run"); await page.waitForTimeout(300);
   check(`${label}: confirm: true asks, Cancel stays in the list`, dialogs.at(-1)?.includes("asks") && await isOpen() && !(await page.evaluate(() => document.querySelector("#run").open)));
   await page.click("#snip-close"); await page.waitForTimeout(200);
   accept = true;
