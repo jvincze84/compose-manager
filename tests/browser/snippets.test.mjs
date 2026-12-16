@@ -20,8 +20,10 @@ for (const [label, opts] of [["desktop", { viewport: { width: 1000, height: 800 
   const open = async (ctr) => { await page.click(`[data-act="snippets"][data-ctr="cmtest-${ctr}-1"]:not(:disabled)`); await page.waitForSelector("#snippets[open]"); };
   const names = () => page.$$eval("#snip-list .snip strong", (els) => els.map((e) => e.textContent.trim()));
   const press = (name, what) => page.locator(".snip", { hasText: name }).locator(`[data-snip="${what}"]`).click();
-  const result = async () => { await page.waitForSelector(".outbox.ok, .outbox.err"); return page.evaluate(() => ({
-    title: document.querySelector(".outbox-title").textContent, text: document.querySelector(".outbox-body").textContent })); };
+  const now = () => page.evaluate(() => { const e = document.querySelector("#run-out"); return { title: document.querySelector("#run-title").textContent,
+    state: document.querySelector("#run-state").textContent, text: e.textContent, gap: Math.round(e.scrollHeight - e.scrollTop - e.clientHeight), top: Math.round(e.scrollTop) }; });
+  const result = async () => { await page.waitForSelector("#run.ok, #run.err"); return now(); };
+  const closeRun = async () => { await page.click("#run-close"); await page.waitForTimeout(200); };
   const isOpen = () => page.evaluate(() => document.querySelector("#snippets").open);
 
   await open("web");
@@ -37,14 +39,64 @@ for (const [label, opts] of [["desktop", { viewport: { width: 1000, height: 800 
 
   await open("web"); await press("multi", "run");
   const ok = await result();
-  check(`${label}: run shows the output`, ok.title.includes("multi: done") && ok.text === "it's one\n<b>two</b>", ok);
+  check(`${label}: run shows the output`, ok.title === "multi" && ok.state.includes("✓ done") && ok.text === "it's one\n<b>two</b>\n", ok);
+  await closeRun();
   await open("web"); await press("fails", "run");
-  await page.waitForSelector(".outbox.err");
   const bad = await result();
-  check(`${label}: a failure shows the exit code and stderr`, bad.title.includes("exit code 3") && bad.text.includes("oops"), bad);
+  check(`${label}: a failure shows the exit code and stderr`, bad.state.includes("exit code 3") && bad.text.includes("oops"), bad);
+  await page.goBack(); await page.waitForTimeout(300);
+  check(`${label}: the back button closes the output only`, !(await page.evaluate(() => document.querySelector("#run").open)) && await page.isVisible(".card"));
+  await open("web");
+  check(`${label}: the last run is offered`, (await page.textContent("#snip-last")).includes("fails ✗"));
+  await page.click("#snip-last button");
+  check(`${label}: its output can be opened again`, (await result()).text.includes("oops"));
+  await closeRun();
+
+  // --- live output
+  await open("web"); await press("stream", "run");
+  await page.waitForFunction(() => document.querySelector("#run-out").textContent.includes("row 3\n"), null, { timeout: 3000 });
+  const live = await now();
+  check(`${label}: the output is streamed while it runs`, live.state.startsWith("running") && live.text.startsWith("begin\nrow 1\n") && !live.text.includes("row 60"), live.state);
+  await closeRun();
+  await page.reload(); // (the card is remembered as open)
+  await page.waitForFunction(() => document.querySelector('[data-act="snippets"][data-ctr="cmtest-web-1"]')?.textContent === "⏳");
+  await page.click('[data-act="snippets"][data-ctr="cmtest-web-1"]');
+  await page.waitForFunction(() => document.querySelector("#run-out").textContent.startsWith("begin\nrow 1\n"));
+  check(`${label}: reopened after a page reload, from the beginning, still running`, (await now()).state.startsWith("running"));
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/run-${label}.png` });
+  await page.waitForFunction(() => document.querySelector("#run-out").textContent.includes("row 58\n"));
+  check(`${label}: follows the output`, (await now()).gap <= 2, (await now()).gap);
+  const done = await result();
+  check(`${label}: \\r progress, colours and empty lines`, done.text.endsWith("row 60\np 100%\n\nend\n"), done.text.slice(-40));
+  await closeRun();
+
+  await open("web"); await press("stream", "run");
+  await page.waitForFunction(() => document.querySelector("#run-out").textContent.includes("row 45\n"), null, { timeout: 15000 });
+  await page.evaluate(() => { document.querySelector("#run-out").scrollTop -= 100; });
+  await page.waitForTimeout(100);
+  const up = await now(); await result(); await page.waitForTimeout(100);
+  const still = await now();
+  check(`${label}: scrolled up by the user: left alone`, still.top === up.top && still.gap > up.gap, [up.top, still.top]);
+  await closeRun();
+
+  await open("web"); await press("forever", "run");
+  await page.waitForFunction(() => document.querySelector("#run-out").textContent.includes("waiting"));
+  await page.click("#run-stop");
+  const stopped = await result();
+  check(`${label}: Stop ends it`, stopped.state.includes("stopped"), stopped.state);
+  await closeRun();
+  await open("web"); await press("slow", "run");
+  const slow = await result();
+  check(`${label}: timeout`, slow.state.includes("timed out") && slow.text.includes("started"), slow.state);
+  await closeRun();
+  await open("web"); await press("big", "run");
+  const big = await result();
+  check(`${label}: a big output keeps its end`, big.state.includes("✓ done") && big.text.endsWith("\n399999\n400000\n") && big.text.length < 1.2e6 && big.gap <= 2, [big.state, big.text.length, big.gap]);
+  await closeRun();
   accept = false;
   await open("web"); await press("asks", "run"); await page.waitForTimeout(300);
-  check(`${label}: confirm: true asks, Cancel does not run it`, dialogs.at(-1)?.includes("asks") && (await result()).title.includes("fails"));
+  check(`${label}: confirm: true asks, Cancel stays in the list`, dialogs.at(-1)?.includes("asks") && await isOpen() && !(await page.evaluate(() => document.querySelector("#run").open)));
+  await page.click("#snip-close"); await page.waitForTimeout(200);
   accept = true;
 
   // insert: the text is at the prompt, nothing has run

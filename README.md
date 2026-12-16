@@ -251,12 +251,18 @@ with **＋ New file** (it starts from a template). Changes apply at once, contai
 | `match` | `project`, `service`, `container`, `image`: a glob pattern or a list of them (any may match). All given keys must match; the image is compared as a whole, so use `*postgres*`. Without `match` the snippet is offered on every container. |
 | `user` | Run as this user (`root`, `1000`, `user:group`) instead of the container's default |
 | `confirm` | `true`: ask before **Run** |
-| `timeout` | Seconds (default 60, max 3600); after that the command is killed in the container |
+| `timeout` | Seconds (max 86400); after that the command is killed in the container. Default: no limit |
 
 Containers with a matching snippet get a **⚡** button (usable while they are running):
 
-- **▶ Run** executes it with `sh -c` in the container and shows the output (max 256 KiB) and a
-  non-zero exit code on the card. There is no input and no terminal.
+- **▶ Run** executes it with `sh -c` in the container and opens a window with the **live output**,
+  the elapsed time and at the end the exit code. **■ Stop** ends the command in the container.
+  - The command runs on the server: closing the window or the page, or losing the connection does
+    not stop it. Meanwhile the button is **⏳** and opens the output again; after it has finished,
+    ⚡ offers the output of the last run (kept in memory until the next run or an app restart).
+  - One run per container at a time; the last 1 MiB of the output is kept.
+  - There is no input and no terminal. Some programs hold back (buffer) their output when it is not
+    a terminal, so it arrives in larger pieces; use **>_** for those.
 - **>_** opens a shell with the command typed in but **not started**, for interactive commands or
   ones you want to change first. In shells without bracketed paste (`sh`, bash < 5.1) a multi-line
   snippet is inserted as `eval '…'`, because a plain newline would already start it.
@@ -360,7 +366,9 @@ between that backup and the editor's current content.
 | `POST /api/projects/{name}/containers/{container}/restart` | `docker restart` one container of the project |
 | `POST /api/projects/{name}/containers/{container}/haproxy-check` | `haproxy -c -f <haproxy.config.location>` in the container → `{ok, command, output}` (200 for an invalid config too; 400 without the label) |
 | `POST /api/projects/{name}/containers/{container}/reload` | Send the `compose.manager.reload.signal` signal (400 without the label) |
-| `POST /api/projects/{name}/containers/{container}/snippet` | Run a snippet `{id}` (from `/services`) → `{ok, code, output, timedOut, truncated}`; 409 if `snippets.yaml` has changed |
+| `POST /api/projects/{name}/containers/{container}/snippet` | Start a snippet `{id}` (from `/services`) → `{id, name, running}` of the run; 409 if one is running in the container or `snippets.yaml` has changed |
+| `GET /api/snippet-runs/{id}/stream` | Output of a run from its beginning (SSE: `info`, `{text, skipped}` messages, `end` with `{ok, code, reason, seconds}`); resumes with `Last-Event-ID` |
+| `POST /api/snippet-runs/{id}/stop` | End the command |
 | `POST /api/projects/{name}/containers/{container}/exec` | Start a shell `{cols, rows, shell: auto\|bash\|sh, root, user}` → `{id}` (running containers only, 429 above 8 shells) |
 | `GET /api/exec/{id}/stream` | Terminal output (SSE, JSON strings); `event: end` with the exit code |
 | `POST /api/exec/{id}/input` | Keystrokes `{data}` |
@@ -397,7 +405,7 @@ app/static/            Frontend: plain HTML/CSS/JS, no build step
   app.js, style.css     project list, actions, log view
   files.js, editor.js  file browser + code editor
   term.js, exec.js     terminal emulator + shell view
-  snippets.js          snippet dialog (⚡)
+  snippets.js          snippet dialog (⚡) and live output
   sw.js                service worker (bump CACHE when static files change)
   manifest.webmanifest name/short_name are overridden by the backend
 tests/browser/        headless-Chromium tests (Playwright in Docker): tests/browser/run.sh

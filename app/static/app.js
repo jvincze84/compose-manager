@@ -8,7 +8,7 @@ const state = {
   open: new Set(JSON.parse(localStorage.getItem("open") || "[]")),
   services: {},   // name -> [service]
   busy: {},       // name -> action
-  busyCtr: {},    // container name -> "restart" | "check" | "reload" | "snippet" (running)
+  busyCtr: {},    // container name -> "restart" | "check" | "reload" (running)
   output: {},     // name -> {ok, text, title, running, collapsed; follow, top = scroll state}
   filter: "",
   stateFilter: localStorage.getItem("stateFilter") || "all",
@@ -177,8 +177,10 @@ function containerButtonsHtml(p, s) {
       title="${esc(`Check the config: haproxy -c -f ${s.haproxyConfig}`)}" ${off}>${busy === "check" ? "…" : "Check"}</button>` : ""}
     ${s.reloadSignal ? `<button class="small-btn c-reload" data-act="creload" ${data} data-signal="${esc(s.reloadSignal)}"
       title="${esc(`Reload: docker kill -s ${s.reloadSignal}`)}" ${off}>${busy === "reload" ? "…" : "Reload"}</button>` : ""}
-    ${s.snippets?.length || s.snippetsError ? `<button class="small-btn c-snip" data-act="snippets" ${data}
-      title="Snippets (snippets.yaml)" aria-label="Snippets" ${off}>${busy === "snippet" ? "…" : "⚡"}</button>` : ""}
+    ${s.snippetRun?.running ? `<button class="small-btn c-snip" data-act="snippets" ${data}
+      title="${esc(`Running: ${s.snippetRun.name} – show the output`)}" aria-label="Running snippet">⏳</button>`
+    : s.snippets?.length || s.snippetsError ? `<button class="small-btn c-snip" data-act="snippets" ${data}
+      title="Snippets (snippets.yaml)" aria-label="Snippets" ${off}>⚡</button>` : ""}
     <button class="small-btn c-restart" data-act="crestart" ${data}
       title="Restart this container" aria-label="Restart container" ${locked ? "disabled" : ""}>${busy === "restart" ? "…" : "↻"}</button>
     <button class="small-btn c-exec" data-act="exec" ${data}
@@ -866,7 +868,8 @@ document.addEventListener("keydown", (e) => {
 $("#log-bottom").addEventListener("click", () => { const o = $("#log-output"); o.scrollTop = o.scrollHeight; });
 // the Android "back" button closes the log view / editor / shell
 window.addEventListener("popstate", () => {
-  if ($("#snippets").open) closeSnippets(true);
+  if ($("#run").open) closeRun(true);
+  else if ($("#snippets").open) closeSnippets(true);
   else if (!$("#logview").classList.contains("hidden")) closeLogs(true);
   else if (!$("#termview").classList.contains("hidden")) closeExec(true);
   else if (!$("#editor").classList.contains("hidden")) editorPopstate();

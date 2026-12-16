@@ -532,6 +532,22 @@ button { font: inherit; color: inherit; cursor: pointer; }
   padding: 10px 14px; background: var(--card); border-bottom: 1px solid var(--border);
 }
 .snip-error { margin: 12px 14px 0; padding: 8px 10px; border: 1px solid var(--red); border-radius: 8px; color: #f87171; font-size: 0.78rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.snip-last { display: flex; align-items: center; gap: 8px; margin: 12px 14px 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 0.85rem; }
+.snip-last strong { min-width: 0; overflow-wrap: anywhere; }
+.snip-last .small-btn { margin-left: auto; flex: none; }
+/* live output of a run */
+.run { width: min(1000px, calc(100vw - 24px)); height: min(80vh, 80dvh); overflow: hidden; }
+.run[open] { display: flex; flex-direction: column; }
+.run .snip-head { flex: none; }
+.run-out {
+  flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; background: #050811; color: #cbd5e1; outline: 0;
+  font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.run.running { border-color: var(--blue); }
+.run.ok #run-state { color: var(--green); }
+.run.err { border-color: var(--red); }
+.run.err #run-state { color: #f87171; }
+#run-stop { color: var(--red); padding: 8px 12px; }
 .snip-list { padding: 0 14px 8px; }
 .snip { padding: 12px 0; border-bottom: 1px dashed var(--border); }
 .snip:last-child { border-bottom: 0; }

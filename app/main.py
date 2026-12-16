@@ -426,9 +426,8 @@ SNIPPETS_NAME = "snippets.yaml"
 SNIPPET_KEYS = {"name", "match", "run", "user", "confirm", "timeout"}
 SNIPPET_MATCH_KEYS = ("project", "service", "container", "image")
 SNIPPET_USER_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?$")
-SNIPPET_TIMEOUT = 60          # default of `timeout:` (seconds)
-SNIPPET_MAX_TIMEOUT = 3600
-SNIPPET_MAX_OUTPUT = 256 * 1024
+SNIPPET_MAX_TIMEOUT = 86400   # `timeout:` in seconds; without it a snippet runs until it ends / Stop
+SNIPPET_MAX_OUTPUT = 1024 * 1024  # characters kept per run (the end of the output)
 
 
 def parse_snippet(raw) -> dict:
@@ -452,8 +451,9 @@ def parse_snippet(raw) -> dict:
     confirm = raw.get("confirm", False)
     if not isinstance(confirm, bool):
         raise ValueError("confirm must be true or false")
-    timeout = raw.get("timeout", SNIPPET_TIMEOUT)
-    if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= SNIPPET_MAX_TIMEOUT:
+    timeout = raw.get("timeout")
+    if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, int)
+                                or not 1 <= timeout <= SNIPPET_MAX_TIMEOUT):
         raise ValueError(f"timeout must be 1-{SNIPPET_MAX_TIMEOUT} (seconds)")
     rules = raw.get("match")
     rules = {} if rules is None else rules
@@ -547,6 +547,7 @@ async def api_services(name: str):
     services = []
     for c in containers:
         target = {"project": name, "service": c.get("Service"), "container": c.get("Name"), "image": c.get("Image")}
+        job = _snippet_jobs.get((name, c.get("Name")))
         haproxy_config, reload_signal = labels.get(c.get("Name"), ("", ""))
         services.append(
             {
@@ -562,6 +563,7 @@ async def api_services(name: str):
                 "snippets": [{k: v for k, v in s.items() if k != "match"}
                              for s in snippets if snippet_matches(s, target)],
                 "snippetsError": snippets_error,
+                "snippetRun": job.info() if job else None,  # latest run
             }
         )
     services.sort(key=lambda s: s["service"] or "")
@@ -783,7 +785,7 @@ def exec_user_args(user: str) -> list[str]:
     return ["-u", user] if user else []
 
 
-def kill_marked(cid: str, user: str, marker: str) -> None:
+def kill_marked(cid: str, user: str, marker: str) -> asyncio.Task:
     """End the processes started with CM_EXEC=<marker> in the container (in the background).
     Runs as their user: without CAP_SYS_PTRACE even root can't read the /proc/*/environ
     of another uid's processes."""
@@ -791,6 +793,7 @@ def kill_marked(cid: str, user: str, marker: str) -> None:
                                    "sh", "-c", EXEC_KILL, "sh", marker, timeout=30))
     _bg_tasks.add(task)
     task.add_done_callback(_bg_tasks.discard)
+    return task
 
 
 class ExecSession:
@@ -957,10 +960,85 @@ class SnippetRun(BaseModel):
     id: str
 
 
+class SnippetJob:
+    """A running / finished snippet. It belongs to the server: closing the page does not stop it,
+    and the output can be read again from any position (reconnect, reopened page)."""
+
+    def __init__(self, project: str, container: dict, snippet: dict):
+        self.id = secrets.token_urlsafe(12)
+        self.project, self.container, self.snippet = project, container, snippet
+        self.started = time.monotonic()
+        self.text = ""        # the last SNIPPET_MAX_OUTPUT characters of the output
+        self.offset = 0       # position of text[0] in the whole output
+        self.result: dict | None = None
+        self.stop = asyncio.Event()
+        self.changed = asyncio.Event()  # replaced at every change (see _notify)
+        self.task = asyncio.create_task(self._run())
+
+    def info(self) -> dict:
+        return {"id": self.id, "name": self.snippet["name"], "running": self.result is None,
+                "ok": bool(self.result and self.result["ok"])}
+
+    def _notify(self):
+        changed, self.changed = self.changed, asyncio.Event()
+        changed.set()
+
+    def _add(self, text: str):
+        if not text:
+            return
+        self.text += text
+        if (extra := len(self.text) - SNIPPET_MAX_OUTPUT) > 0:
+            self.text = self.text[extra:]
+            self.offset += extra
+        self._notify()
+
+    async def _pump(self, proc):
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        while chunk := await proc.stdout.read(65536):
+            self._add(decoder.decode(chunk))
+        self._add(decoder.decode(b"", final=True))
+        await proc.wait()
+
+    async def _run(self):
+        s, cid, marker = self.snippet, self.container["id"], secrets.token_hex(8)
+        code, reason = None, ""   # reason: "" | stopped | timeout | error
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "docker", "exec", *exec_user_args(s["user"]), "-e", f"CM_EXEC={marker}", cid, "sh", "-c", s["run"],
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            pump = asyncio.create_task(self._pump(proc))
+            stop = asyncio.create_task(self.stop.wait())
+            await asyncio.wait({pump, stop}, timeout=s["timeout"], return_when=asyncio.FIRST_COMPLETED)
+            if not pump.done():
+                reason = "stopped" if stop.done() else "timeout"
+                await kill_marked(cid, s["user"], marker)      # its last output still arrives
+                await asyncio.wait({pump}, timeout=2)
+                if proc.returncode is None:
+                    proc.kill()
+                await asyncio.wait({pump}, timeout=2)
+            stop.cancel()
+            if pump.done():
+                pump.result()
+            else:
+                pump.cancel()
+            code = proc.returncode if not reason else None
+        except Exception as e:
+            reason = "error"
+            self._add(f"{e}\n")
+        finally:
+            self.result = {"ok": code == 0, "code": code, "reason": reason,
+                           "seconds": round(time.monotonic() - self.started, 1)}
+            self._notify()
+
+
+SNIPPET_MAX_JOBS = 20
+_snippet_jobs: dict[tuple[str, str], SnippetJob] = {}  # (project, container) -> its latest run
+
+
 @app.post("/api/projects/{name}/containers/{container}/snippet")
 async def api_container_snippet(name: str, container: str, body: SnippetRun):
-    """Run a snippet of snippets.yaml with `sh -c` in the container. Only the id comes from the
-    client. A failing command is a normal result (200, ok: false + exit code)."""
+    """Start a snippet of snippets.yaml with `sh -c` in the container -> {id, name, running}.
+    Only the snippet's id comes from the client. The output: /api/snippet-runs/{id}/stream."""
     c = await project_container(name, container)
     target = {"project": name, "service": c["service"], "container": c["name"], "image": c["image"]}
     snippet = next((s for s in load_snippets()[0] if s["id"] == body.id and snippet_matches(s, target)), None)
@@ -968,32 +1046,60 @@ async def api_container_snippet(name: str, container: str, body: SnippetRun):
         raise HTTPException(409, f"{SNIPPETS_NAME} has changed – open the snippet list again")
     if c["status"] != "running":
         raise HTTPException(400, "The container is not running")
-    marker = secrets.token_hex(8)
-    proc = await asyncio.create_subprocess_exec(
-        "docker", "exec", *exec_user_args(snippet["user"]), "-e", f"CM_EXEC={marker}", c["id"],
-        "sh", "-c", snippet["run"],
-        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-    buf, total = bytearray(), 0
+    key = (name, c["name"])
+    if key in _snippet_jobs and not _snippet_jobs[key].result:
+        raise HTTPException(409, f"\"{_snippet_jobs[key].snippet['name']}\" is still running in this container")
+    _snippet_jobs.pop(key, None)  # re-inserted at the end: the dict is ordered by start
+    for k in [k for k, j in _snippet_jobs.items() if j.result][:max(0, len(_snippet_jobs) + 1 - SNIPPET_MAX_JOBS)]:
+        del _snippet_jobs[k]
+    job = _snippet_jobs[key] = SnippetJob(name, c, snippet)
+    return job.info()
 
-    async def pump() -> int:
-        nonlocal total
-        while chunk := await proc.stdout.read(65536):
-            total += len(chunk)
-            buf.extend(chunk[:max(0, SNIPPET_MAX_OUTPUT - len(buf))])
-        return await proc.wait()
 
-    timed_out = False
-    try:
-        code = await asyncio.wait_for(pump(), snippet["timeout"])
-    except asyncio.TimeoutError:
-        timed_out, code = True, None
-    finally:
-        if proc.returncode is None:  # timeout or cancelled
-            proc.kill()
-            kill_marked(c["id"], snippet["user"], marker)
-            await proc.wait()
-    return {"ok": code == 0, "code": code, "timedOut": timed_out, "truncated": total > len(buf),
-            "output": buf.decode(errors="replace").replace("\r\n", "\n").rstrip()}
+def snippet_job(jid: str) -> SnippetJob:
+    for job in _snippet_jobs.values():
+        if job.id == jid:
+            return job
+    raise HTTPException(404, "This run is no longer available")
+
+
+@app.get("/api/snippet-runs/{jid}/stream")
+async def api_snippet_stream(jid: str, request: Request):
+    """SSE: `info` {.., seconds}, then messages {text, skipped} (id = position, so a reconnecting
+    EventSource continues where it was), then `end` {ok, code, reason, seconds}."""
+    job = snippet_job(jid)
+    last = request.headers.get("last-event-id", "")
+    pos = int(last) if last.isascii() and last.isdigit() else 0
+
+    async def stream():
+        nonlocal pos
+        info = {**job.info(), "container": job.container["name"], "project": job.project,
+                "seconds": round(time.monotonic() - job.started, 1)}
+        yield f"event: info\ndata: {json.dumps(info)}\n\n"
+        while not await request.is_disconnected():
+            changed, result, end = job.changed, job.result, job.offset + len(job.text)
+            if pos < end:
+                skipped = max(0, job.offset - pos)   # dropped from the buffer before it was read
+                text = job.text[max(0, pos - job.offset):]
+                pos = end
+                yield f"id: {pos}\ndata: {json.dumps({'text': text, 'skipped': skipped}, ensure_ascii=False)}\n\n"
+            if result:
+                yield f"event: end\ndata: {json.dumps(result)}\n\n"
+                return
+            try:
+                await asyncio.wait_for(changed.wait(), 15)
+                await asyncio.sleep(0.05)  # coalesce
+            except asyncio.TimeoutError:
+                yield ": ping\n\n"
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/snippet-runs/{jid}/stop")
+async def api_snippet_stop(jid: str):
+    snippet_job(jid).stop.set()
+    return {"ok": True}
 
 
 def exec_session(sid: str) -> ExecSession:
@@ -1381,7 +1487,7 @@ NEW_FILE_TEMPLATES = {
     SNIPPETS_NAME: """# Commands offered by the \u26a1 button of the matching containers.
 # match: project, service, container, image - globs, all given keys must match;
 #        without match the snippet is offered on every container
-# optional: user: root, confirm: true, timeout: 60 (seconds)
+# optional: user: root, confirm: true, timeout: 600 (seconds)
 - name: Uptime
   # match: { project: my-project, image: "*nginx*" }
   run: |
