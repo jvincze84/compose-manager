@@ -120,6 +120,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .svc-main { flex: 1; min-width: 0; }
 .svc-main .muted { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .svc .small-btn { flex: none; }
+.svc-btns { flex: none; display: flex; gap: 10px; }
+/* Check / Reload make the row too wide for phones -> buttons on their own line */
+@media (max-width: 720px) { .svc-btns:has(.c-check, .c-reload) { flex-basis: 100%; justify-content: flex-end; } }
 
 .small-btn {
   padding: 5px 10px; border-radius: 8px; border: 1px solid var(--border);
@@ -512,6 +515,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 /* ---------- containers: restart / exec ---------- */
 .svc .small-btn.c-restart { color: var(--yellow); }
+.svc .small-btn.c-check { color: var(--green); }
+.svc .small-btn.c-reload { color: var(--blue); }
 .svc .small-btn.c-exec { color: #a78bfa; font-family: ui-monospace, Menlo, Consolas, monospace; }
 .svc .small-btn:disabled { opacity: 0.35; cursor: default; }
 

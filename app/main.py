@@ -53,6 +53,10 @@ BACKUP_DIR_NAME = ".compose-manager-backup"
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 SERVICE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
 CONTAINER_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
+# container labels that enable the Check / Reload buttons of a container
+LABEL_HAPROXY_CONFIG = "haproxy.config.location"         # config path inside the container
+LABEL_RELOAD_SIGNAL = "compose.manager.reload.signal"    # e.g. HUP, SIGUSR2
+SIGNAL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+-]*$")
 COMPOSE_FILE_RE = re.compile(r"^docker-compose-([A-Za-z0-9][A-Za-z0-9_.-]*?)\.ya?ml$")
 ENV_FILE_RE = re.compile(r"^\.env(-[A-Za-z0-9][A-Za-z0-9_.-]*)?$")
 RUN_FILE_RE = re.compile(r"^run-[A-Za-z0-9][A-Za-z0-9_.-]*\.(cmd|sh)$")
@@ -415,6 +419,23 @@ async def api_projects():
     return result
 
 
+async def action_labels(names: list[str]) -> dict[str, tuple[str, str]]:
+    """container name -> (haproxy config path, reload signal), "" where the label is missing.
+    (`compose ps` joins the labels with commas, so values can't be parsed from that.)"""
+    if not names:
+        return {}
+    tmpl = ('{{.Name}}\t{{json (index .Config.Labels "%s")}}\t{{json (index .Config.Labels "%s")}}'
+            % (LABEL_HAPROXY_CONFIG, LABEL_RELOAD_SIGNAL))
+    # the exit code is ignored: a container removed meanwhile only loses its own line
+    _, out = await run("docker", "inspect", "--type", "container", "--format", tmpl, *names, timeout=30)
+    result = {}
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3:
+            result[parts[0].lstrip("/")] = (json.loads(parts[1]).strip(), json.loads(parts[2]).strip())
+    return result
+
+
 @app.get("/api/projects/{name}/services")
 async def api_services(name: str):
     if (await get_project(name)).get("absent"):
@@ -422,8 +443,11 @@ async def api_services(name: str):
     code, out = await run("docker", "compose", "-p", name, "ps", "-a", "--format", "json", timeout=30)
     if code != 0:
         raise HTTPException(500, out)
+    containers = parse_json_lines(out)
+    labels = await action_labels([c["Name"] for c in containers if c.get("Name")])
     services = []
-    for c in parse_json_lines(out):
+    for c in containers:
+        haproxy_config, reload_signal = labels.get(c.get("Name"), ("", ""))
         services.append(
             {
                 "service": c.get("Service"),
@@ -433,6 +457,8 @@ async def api_services(name: str):
                 "health": c.get("Health", ""),
                 "image": c.get("Image"),
                 "ports": c.get("Publishers") or [],
+                "haproxyConfig": haproxy_config,
+                "reloadSignal": reload_signal,
             }
         )
     services.sort(key=lambda s: s["service"] or "")
@@ -595,6 +621,39 @@ async def api_container_restart(name: str, container: str):
     code, out = await run("docker", "restart", c["id"])
     return JSONResponse(
         {"ok": code == 0, "command": f"restart {c['name']}", "output": "" if code == 0 else out},
+        status_code=200 if code == 0 else 500,
+    )
+
+
+@app.post("/api/projects/{name}/containers/{container}/haproxy-check")
+async def api_container_haproxy_check(name: str, container: str):
+    """`haproxy -c` inside the container; an invalid config is a normal result (200, ok: false)."""
+    c = await project_container(name, container)
+    config = (await action_labels([c["name"]])).get(c["name"], ("", ""))[0]
+    if not config:
+        raise HTTPException(400, f"The container has no {LABEL_HAPROXY_CONFIG} label")
+    if config.startswith("-"):
+        raise HTTPException(400, f"Invalid {LABEL_HAPROXY_CONFIG} label: {config}")
+    if c["status"] != "running":
+        raise HTTPException(400, "The container is not running")
+    code, out = await run("docker", "exec", c["id"], "haproxy", "-c", "-f", config, timeout=60)
+    return {"ok": code == 0, "command": f"haproxy -c -f {config}", "output": out.strip()}
+
+
+@app.post("/api/projects/{name}/containers/{container}/reload")
+async def api_container_reload(name: str, container: str):
+    """Send the signal given in the container's label (`docker kill --signal`)."""
+    c = await project_container(name, container)
+    signal = (await action_labels([c["name"]])).get(c["name"], ("", ""))[1]
+    if not signal:
+        raise HTTPException(400, f"The container has no {LABEL_RELOAD_SIGNAL} label")
+    if not SIGNAL_RE.match(signal):
+        raise HTTPException(400, f"Invalid {LABEL_RELOAD_SIGNAL} label: {signal}")
+    if c["status"] != "running":
+        raise HTTPException(400, "The container is not running")
+    code, out = await run("docker", "kill", "--signal", signal, c["id"], timeout=30)
+    return JSONResponse(
+        {"ok": code == 0, "command": f"kill -s {signal} {c['name']}", "output": "" if code == 0 else out},
         status_code=200 if code == 0 else 500,
     )
 

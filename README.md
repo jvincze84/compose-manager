@@ -26,6 +26,8 @@ Docker socket.
   network and disk I/O, PIDs, published ports, compose file path
 - **Per-service details:** state, health, image, ports, CPU and memory bars;
   per container **↻ restart** (`docker restart`), **>_ shell** and **Log**
+- **HAProxy config check** and **reload** (send a signal) per container, enabled
+  with container labels (see *Container labels*)
 - **Shell in a container** (`>_`): an interactive terminal (`docker exec -it`;
   auto = `bash` if the image has it, otherwise `sh`, or pick one; optionally
   as **root**) in the browser — colours, `vi`,
@@ -196,6 +198,30 @@ A full-screen editor with a **file browser** for the whole `COMPOSE_DIR`
   (root-only). To undo, move it back on the host. The trash is never pruned.
 - Files are rewritten in place, so owner and permissions are preserved.
 
+### Container labels (Check / Reload)
+
+Two optional labels add buttons to a container's row (usable while it is running):
+
+| Label | Button |
+|---|---|
+| `haproxy.config.location` | **Check** runs `haproxy -c -f <value>` in the container and shows on the card that the config is OK, or the error messages (warnings too). The value is the path **inside the container**. |
+| `compose.manager.reload.signal` | **Reload** sends this signal to the container after a confirmation (`docker kill -s <value>`), e.g. `HUP` or `SIGUSR2`. |
+
+```yaml
+services:
+  haproxy:
+    image: haproxy:lts
+    volumes:
+      - ./haproxy:/usr/local/etc/haproxy:ro
+    labels:
+      haproxy.config.location: /usr/local/etc/haproxy/haproxy.cfg
+      compose.manager.reload.signal: SIGUSR2
+```
+
+Labels are fixed when a container is created: recreate it (**Up**) after adding them.
+Reload only reports whether the signal was sent; whether the service accepted the new
+config is in its log. It does not run Check first.
+
 ### Shell in a container (`>_`)
 
 Each container row has a **>_** button (only for running containers). It opens
@@ -290,6 +316,8 @@ between that backup and the editor's current content.
 | `POST /api/fs/diff` | Unified diff of `{path, id}` backup vs. `{content}` |
 | `GET /api/projects/{name}/logs?tail=200&follow=true&service=` | Log stream (SSE) |
 | `POST /api/projects/{name}/containers/{container}/restart` | `docker restart` one container of the project |
+| `POST /api/projects/{name}/containers/{container}/haproxy-check` | `haproxy -c -f <haproxy.config.location>` in the container → `{ok, command, output}` (200 for an invalid config too; 400 without the label) |
+| `POST /api/projects/{name}/containers/{container}/reload` | Send the `compose.manager.reload.signal` signal (400 without the label) |
 | `POST /api/projects/{name}/containers/{container}/exec` | Start a shell `{cols, rows, shell: auto\|bash\|sh, root}` → `{id}` (running containers only, 429 above 8 shells) |
 | `GET /api/exec/{id}/stream` | Terminal output (SSE, JSON strings); `event: end` with the exit code |
 | `POST /api/exec/{id}/input` | Keystrokes `{data}` |

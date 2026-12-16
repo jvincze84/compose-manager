@@ -83,6 +83,12 @@ configuration and API.
     `project_container()` checks `CONTAINER_RE` and that the container's
     `com.docker.compose.project` label equals the project (via `docker inspect`,
     commands then use the container ID). `restart` = `docker restart`.
+    Label-driven: `haproxy-check` (`haproxy.config.location` = path in the container →
+    `docker exec … haproxy -c -f`; invalid config = 200 + `ok: false`; a valid one prints
+    nothing, warnings come with exit 0) and `reload` (`compose.manager.reload.signal` →
+    `docker kill --signal`). The value is always read from the label on the server, never
+    taken from the request. `action_labels()` (one `docker inspect`) feeds `/services`
+    (`haproxyConfig`, `reloadSignal`): `compose ps` joins labels with commas, unparsable.
   - Exec (shell): `POST …/containers/{c}/exec {cols, rows, shell, root}` (`EXEC_SHELLS`:
     auto = bash if present else sh, bash, sh; `root` → `-u 0`) → `ExecSession` in
     `_exec_sessions` (max `EXEC_MAX_SESSIONS` = 8). `docker exec -it` runs on a
@@ -136,7 +142,10 @@ configuration and API.
     (needs a running instance with a project that has logs; `run.sh` runs it after `exec-follow`, which needs `cmtest`).
     Bottom `#nodebar` (fixed, z 5, under the overlays): `loadNode()` runs with `loadProjects()`;
     `.projects` bottom padding and the toast position leave room for it.
-    Container rows: ↻ (`crestart`, `state.busyCtr`), `>_` (`exec`, running only), Log.
+    Container rows (`containerButtonsHtml()`): Check (`ccheck`) / Reload (`creload`) only with
+    the label, ↻ (`crestart`), `>_` (`exec`, running only), Log; `state.busyCtr[ctr]` = running
+    action. Check result → the card's output box, scrolled into view. ≤ 720 px a row with
+    Check / Reload has its buttons on their own line. Test: `tests/browser/container-actions.test.mjs`.
   - `files.js`: editor overlay (`#editor`, global `ed` object) = file browser
     (`#ed-tree`: side panel ≥ 900 px, overlay on phones) + code editor + backups panel
     (`#ed-backups`) + output (`#ed-output`). `openFileEditor()` (✎ Editor button, reopens
@@ -316,6 +325,8 @@ network, repo mounted read-only; `npm install playwright` is cached in `/tmp/cm-
   cards keeps its position across refreshes, Pull follows, scroll-up during Pull (wheel / finger)
   is left alone. Touch = CDP `Input.dispatchTouchEvent` (`synthesizeScrollGesture` does not
   scroll with touch here); the touched point must not be under the fixed bars.
+- `container-actions.test.mjs` — self-contained (fake API): Check / Reload buttons by label,
+  their results and layout; `SHOTS=<dir>` env saves screenshots.
 - Verified: the e2e test fails on the pre-fix `term.js` and passes on the fix.
 - Add a test here when fixing a UI bug that needs a real browser. Synthetic scroll gestures:
   `page.mouse.wheel` (desktop), a dispatched `touchmove` event (phone) — Playwright's `page.click`

@@ -8,7 +8,7 @@ const state = {
   open: new Set(JSON.parse(localStorage.getItem("open") || "[]")),
   services: {},   // name -> [service]
   busy: {},       // name -> action
-  busyCtr: {},    // container name -> true (container restart running)
+  busyCtr: {},    // container name -> "restart" | "check" | "reload" (running)
   output: {},     // name -> {ok, text, title, running, collapsed; follow, top = scroll state}
   filter: "",
   stateFilter: localStorage.getItem("stateFilter") || "all",
@@ -161,14 +161,27 @@ function serviceHtml(p) {
         <span class="muted">${esc(s.status)}${s.health ? " · " + esc(s.health) : ""}</span>
         <span class="muted">${esc(s.image)}${ports ? " · " + esc(ports) : ""}</span>
       </div>
-      <button class="small-btn c-restart" data-act="crestart" data-name="${esc(p.name)}" data-ctr="${esc(s.name)}"
-        title="Restart this container" aria-label="Restart container" ${state.busyCtr[s.name] || state.busy[p.name] ? "disabled" : ""}>${state.busyCtr[s.name] ? "…" : "↻"}</button>
-      <button class="small-btn c-exec" data-act="exec" data-name="${esc(p.name)}" data-ctr="${esc(s.name)}"
-        title="Open a shell in this container" aria-label="Shell" ${s.state === "running" ? "" : "disabled"}>&gt;_</button>
-      <button class="small-btn" data-act="logs" data-name="${esc(p.name)}" data-svc="${esc(s.service)}">Log</button>
+      <div class="svc-btns">${containerButtonsHtml(p, s)}</div>
       ${containerStatsHtml(p.name, s.name)}
     </div>`;
   }).join("")}</div>`;
+}
+
+// Check / Reload are shown only if the container has the label for it
+function containerButtonsHtml(p, s) {
+  const busy = state.busyCtr[s.name];
+  const locked = busy || state.busy[p.name];
+  const off = locked || s.state !== "running" ? "disabled" : "";
+  const data = `data-name="${esc(p.name)}" data-ctr="${esc(s.name)}"`;
+  return `${s.haproxyConfig ? `<button class="small-btn c-check" data-act="ccheck" ${data}
+      title="${esc(`Check the config: haproxy -c -f ${s.haproxyConfig}`)}" ${off}>${busy === "check" ? "…" : "Check"}</button>` : ""}
+    ${s.reloadSignal ? `<button class="small-btn c-reload" data-act="creload" ${data} data-signal="${esc(s.reloadSignal)}"
+      title="${esc(`Reload: docker kill -s ${s.reloadSignal}`)}" ${off}>${busy === "reload" ? "…" : "Reload"}</button>` : ""}
+    <button class="small-btn c-restart" data-act="crestart" ${data}
+      title="Restart this container" aria-label="Restart container" ${locked ? "disabled" : ""}>${busy === "restart" ? "…" : "↻"}</button>
+    <button class="small-btn c-exec" data-act="exec" ${data}
+      title="Open a shell in this container" aria-label="Shell" ${s.state === "running" ? "" : "disabled"}>&gt;_</button>
+    <button class="small-btn" data-act="logs" data-name="${esc(p.name)}" data-svc="${esc(s.service)}">Log</button>`;
 }
 
 function containerStatsHtml(project, cname) {
@@ -472,7 +485,7 @@ async function doPull(name) {
 // a single container: docker restart
 async function doContainerRestart(name, ctr) {
   if (!confirm(`Restart container "${ctr}"?`)) return;
-  state.busyCtr[ctr] = true;
+  state.busyCtr[ctr] = "restart";
   render();
   try {
     await api(`api/projects/${encodeURIComponent(name)}/containers/${encodeURIComponent(ctr)}/restart`, { method: "POST" });
@@ -480,6 +493,46 @@ async function doContainerRestart(name, ctr) {
   } catch (e) {
     toast(`${ctr}: restart error`, true);
     state.output[name] = { ok: false, text: e.body?.output || e.message, title: `restart ${ctr}: error` };
+  } finally {
+    delete state.busyCtr[ctr];
+    await loadProjects();
+  }
+}
+
+// `haproxy -c` in the container; the result (also a good one) goes to the card's output box
+async function doContainerCheck(name, ctr) {
+  state.busyCtr[ctr] = "check";
+  render();
+  try {
+    const r = await api(`api/projects/${encodeURIComponent(name)}/containers/${encodeURIComponent(ctr)}/haproxy-check`, { method: "POST" });
+    // haproxy prints nothing for a good config, only warnings
+    const verdict = !r.ok ? "config error" : r.output ? "config OK, with warnings" : "config OK";
+    toast(`${ctr}: ${verdict}`, !r.ok);
+    state.output[name] = { ok: r.ok, title: `${ctr}: ${verdict}`,
+      text: [`$ ${r.command}`, r.output || (r.ok ? "The configuration is valid." : "The check failed without any output.")].join("\n") };
+  } catch (e) {
+    toast(`${ctr}: check error`, true);
+    state.output[name] = { ok: false, text: e.message, title: `check ${ctr}: error` };
+  } finally {
+    delete state.busyCtr[ctr];
+    render();
+    // the box is at the top of the card, the button can be far below it
+    [...document.querySelectorAll("#projects .outbox-body")].find((el) => el.dataset.name === name)
+      ?.closest(".outbox").scrollIntoView({ block: "center" });
+  }
+}
+
+// send the signal of the container's reload label
+async function doContainerReload(name, ctr, signal) {
+  if (!confirm(`Reload container "${ctr}"?\n(docker kill -s ${signal})`)) return;
+  state.busyCtr[ctr] = "reload";
+  render();
+  try {
+    await api(`api/projects/${encodeURIComponent(name)}/containers/${encodeURIComponent(ctr)}/reload`, { method: "POST" });
+    toast(`${ctr}: ${signal} sent`);
+  } catch (e) {
+    toast(`${ctr}: reload error`, true);
+    state.output[name] = { ok: false, text: e.message, title: `reload ${ctr}: error` };
   } finally {
     delete state.busyCtr[ctr];
     await loadProjects();
@@ -720,11 +773,13 @@ $("#projects").addEventListener("click", (e) => {
   const el = e.target.closest("[data-act]");
   if (!el) return;
   if (el.disabled) return;
-  const { act, name, svc, file, ctr } = el.dataset;
+  const { act, name, svc, file, ctr, signal } = el.dataset;
   if (act === "toggle") toggle(name);
   else if (act === "edit") openEditor(name, file);
   else if (act === "logs") openLogs(name, svc || "");
   else if (act === "crestart") doContainerRestart(name, ctr);
+  else if (act === "ccheck") doContainerCheck(name, ctr);
+  else if (act === "creload") doContainerReload(name, ctr, signal);
   else if (act === "exec") openExec(name, ctr);
   else if (act === "clear-output") { delete state.output[name]; render(); }
   else if (act === "out-toggle") {
