@@ -419,6 +419,104 @@ async def api_projects():
     return result
 
 
+# ------------------------------------------------------------------- snippets
+# COMPOSE_DIR/snippets.yaml: a list of shell commands offered on the matching containers.
+# Read on every use, so edits apply at once.
+SNIPPETS_NAME = "snippets.yaml"
+SNIPPET_KEYS = {"name", "match", "run", "user", "confirm", "timeout"}
+SNIPPET_MATCH_KEYS = ("project", "service", "container", "image")
+SNIPPET_USER_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?$")
+SNIPPET_TIMEOUT = 60          # default of `timeout:` (seconds)
+SNIPPET_MAX_TIMEOUT = 3600
+SNIPPET_MAX_OUTPUT = 256 * 1024
+
+
+def parse_snippet(raw) -> dict:
+    """One entry of snippets.yaml; ValueError with a readable message if it is invalid."""
+    if not isinstance(raw, dict):
+        raise ValueError("must be a mapping with name and run")
+    if unknown := [str(k) for k in raw if k not in SNIPPET_KEYS]:
+        raise ValueError(f"unknown key: {', '.join(unknown)}")
+    name = raw.get("name")
+    if not isinstance(name, (str, int, float)) or not str(name).strip():
+        raise ValueError("name is missing")
+    script = raw.get("run")
+    if not isinstance(script, str) or not script.strip():
+        raise ValueError("run is missing (must be text)")
+    if "\x00" in script:
+        raise ValueError("run contains a NUL character")
+    user = raw.get("user")
+    user = "" if user is None else str(user)
+    if user and not SNIPPET_USER_RE.match(user):
+        raise ValueError("invalid user")
+    confirm = raw.get("confirm", False)
+    if not isinstance(confirm, bool):
+        raise ValueError("confirm must be true or false")
+    timeout = raw.get("timeout", SNIPPET_TIMEOUT)
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= SNIPPET_MAX_TIMEOUT:
+        raise ValueError(f"timeout must be 1-{SNIPPET_MAX_TIMEOUT} (seconds)")
+    rules = raw.get("match")
+    rules = {} if rules is None else rules
+    if not isinstance(rules, dict):
+        raise ValueError(f"match must be a mapping ({', '.join(SNIPPET_MATCH_KEYS)})")
+    match = {}
+    for key, pats in rules.items():
+        if key not in SNIPPET_MATCH_KEYS:
+            raise ValueError(f"unknown key in match: {key}")
+        pats = pats if isinstance(pats, list) else [pats]
+        if not pats or not all(isinstance(p, (str, int, float)) and str(p) for p in pats):
+            raise ValueError(f"match.{key} must be a pattern or a list of patterns")
+        match[key] = [str(p) for p in pats]
+    s = {"name": str(name).strip(), "run": script.rstrip(), "user": user, "confirm": confirm, "timeout": timeout}
+    # content hash: a snippet edited since the page loaded its list is not run by accident
+    sid = hashlib.sha256(json.dumps(s, sort_keys=True).encode()).hexdigest()[:16]
+    return {**s, "id": sid, "match": match}
+
+
+def parse_snippets(text: str) -> tuple[list[dict], list[tuple[int, str]]]:
+    """-> (valid snippets, [(line, error)]); a bad entry does not disable the others."""
+    try:
+        node = yaml.compose(text, Loader=yaml.SafeLoader)
+        data = yaml.safe_load(text)
+    except (yaml.YAMLError, ValueError) as e:
+        mark = getattr(e, "problem_mark", None)
+        return [], [(mark.line + 1 if mark else 0, str(e))]
+    if data is None:
+        return [], []
+    if not isinstance(data, list):
+        return [], [(1, "The file must be a list of snippets (- name: ...)")]
+    snippets, errors = [], []
+    for i, raw in enumerate(data):
+        try:
+            snippets.append(parse_snippet(raw))
+        except ValueError as e:
+            line = node.value[i].start_mark.line + 1
+            label = f" ({raw['name']})" if isinstance(raw, dict) and raw.get("name") else ""
+            errors.append((line, f"line {line}, snippet #{i + 1}{label}: {e}"))
+    return snippets, errors
+
+
+def load_snippets() -> tuple[list[dict], str]:
+    """-> (snippets, error text)"""
+    path = Path(COMPOSE_DIR, SNIPPETS_NAME)
+    try:
+        if path.stat().st_size > MAX_FILE_SIZE:
+            return [], f"{SNIPPETS_NAME} is too large"
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return [], ""
+    except (OSError, UnicodeDecodeError) as e:
+        return [], f"{SNIPPETS_NAME} is not readable: {e}"
+    snippets, errors = parse_snippets(text)
+    return snippets, "\n".join(msg for _, msg in errors)
+
+
+def snippet_matches(s: dict, target: dict[str, str]) -> bool:
+    """Every given key must match, with any of its glob patterns. No match = every container."""
+    return all(any(fnmatch.fnmatchcase(target.get(key) or "", p) for p in pats)
+               for key, pats in s["match"].items())
+
+
 async def action_labels(names: list[str]) -> dict[str, tuple[str, str]]:
     """container name -> (haproxy config path, reload signal), "" where the label is missing.
     (`compose ps` joins the labels with commas, so values can't be parsed from that.)"""
@@ -445,8 +543,10 @@ async def api_services(name: str):
         raise HTTPException(500, out)
     containers = parse_json_lines(out)
     labels = await action_labels([c["Name"] for c in containers if c.get("Name")])
+    snippets, snippets_error = load_snippets()
     services = []
     for c in containers:
+        target = {"project": name, "service": c.get("Service"), "container": c.get("Name"), "image": c.get("Image")}
         haproxy_config, reload_signal = labels.get(c.get("Name"), ("", ""))
         services.append(
             {
@@ -459,6 +559,9 @@ async def api_services(name: str):
                 "ports": c.get("Publishers") or [],
                 "haproxyConfig": haproxy_config,
                 "reloadSignal": reload_signal,
+                "snippets": [{k: v for k, v in s.items() if k != "match"}
+                             for s in snippets if snippet_matches(s, target)],
+                "snippetsError": snippets_error,
             }
         )
     services.sort(key=lambda s: s["service"] or "")
@@ -600,19 +703,20 @@ async def api_pull(name: str):
 
 # --------------------------------------------------------- single containers
 async def project_container(name: str, container: str) -> dict:
-    """A container of the project (checked by its compose label) -> {id, name, status}."""
+    """A container of the project (checked by its compose label) -> {id, name, status, service, image}."""
     if not NAME_RE.match(name):
         raise HTTPException(400, "Invalid project name")
     if not CONTAINER_RE.match(container):
         raise HTTPException(400, "Invalid container name")
     code, out = await run(
         "docker", "inspect", "--type", "container", "--format",
-        '{{.Id}}\t{{.Name}}\t{{index .Config.Labels "com.docker.compose.project"}}\t{{.State.Status}}',
+        '{{.Id}}\t{{.Name}}\t{{index .Config.Labels "com.docker.compose.project"}}\t{{.State.Status}}'
+        '\t{{index .Config.Labels "com.docker.compose.service"}}\t{{.Config.Image}}',
         container, timeout=30)
     parts = out.strip().split("\t")
-    if code != 0 or len(parts) < 4 or parts[2] != name:
+    if code != 0 or len(parts) < 6 or parts[2] != name:
         raise HTTPException(404, "No such container in this project")
-    return {"id": parts[0], "name": parts[1].lstrip("/"), "status": parts[3]}
+    return {"id": parts[0], "name": parts[1].lstrip("/"), "status": parts[3], "service": parts[4], "image": parts[5]}
 
 
 @app.post("/api/projects/{name}/containers/{container}/restart")
@@ -675,10 +779,24 @@ EXEC_KILL = ('k() { for p in /proc/[0-9]*; do '
 _bg_tasks: set[asyncio.Task] = set()
 
 
+def exec_user_args(user: str) -> list[str]:
+    return ["-u", user] if user else []
+
+
+def kill_marked(cid: str, user: str, marker: str) -> None:
+    """End the processes started with CM_EXEC=<marker> in the container (in the background).
+    Runs as their user: without CAP_SYS_PTRACE even root can't read the /proc/*/environ
+    of another uid's processes."""
+    task = asyncio.create_task(run("docker", "exec", *exec_user_args(user), cid,
+                                   "sh", "-c", EXEC_KILL, "sh", marker, timeout=30))
+    _bg_tasks.add(task)
+    task.add_done_callback(_bg_tasks.discard)
+
+
 class ExecSession:
-    def __init__(self, sid: str, container: dict, proc, fd: int, marker: str, root: bool):
+    def __init__(self, sid: str, container: dict, proc, fd: int, marker: str, user: str):
         self.id, self.container, self.proc, self.fd, self.marker = sid, container, proc, fd, marker
-        self.root = root
+        self.user = user  # "" = the container's default user
         self.q: asyncio.Queue = asyncio.Queue()
         self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self.attached = 0
@@ -762,13 +880,7 @@ class ExecSession:
                 self.proc.kill()
             except ProcessLookupError:
                 pass
-            # as the shell's user: without CAP_SYS_PTRACE even root can't read the
-            # /proc/*/environ of another uid's processes
-            task = asyncio.create_task(run(
-                "docker", "exec", *(["-u", "0"] if self.root else []), self.container["id"],
-                "sh", "-c", EXEC_KILL, "sh", self.marker, timeout=30))
-            _bg_tasks.add(task)
-            task.add_done_callback(_bg_tasks.discard)
+            kill_marked(self.container["id"], self.user, self.marker)
         try:
             os.close(self.fd)
         except OSError:
@@ -800,6 +912,7 @@ EXEC_SHELLS = {  # shell -> command run in the container
 class ExecStart(ExecSize):
     shell: str = "auto"
     root: bool = False  # docker exec -u 0 instead of the container's default user
+    user: str = ""      # another user (snippets with `user:`); wins over root
 
 
 class ExecInput(BaseModel):
@@ -813,6 +926,9 @@ async def api_exec_start(name: str, container: str, body: ExecStart):
         raise HTTPException(400, "The container is not running")
     if body.shell not in EXEC_SHELLS:
         raise HTTPException(400, "Unknown shell")
+    if body.user and not SNIPPET_USER_RE.match(body.user):
+        raise HTTPException(400, "Invalid user")
+    user = body.user or ("0" if body.root else "")
     if len(_exec_sessions) >= EXEC_MAX_SESSIONS:
         raise HTTPException(429, "Too many open shells")
     cols, rows = max(10, min(body.cols, 500)), max(4, min(body.rows, 200))
@@ -822,7 +938,7 @@ async def api_exec_start(name: str, container: str, body: ExecStart):
     os.set_blocking(master, False)
     try:
         proc = await asyncio.create_subprocess_exec(
-            "docker", "exec", "-it", "--detach-keys", "ctrl-^,ctrl-@", *(["-u", "0"] if body.root else []),
+            "docker", "exec", "-it", "--detach-keys", "ctrl-^,ctrl-@", *exec_user_args(user),
             "-e", "TERM=xterm-256color", "-e", f"CM_EXEC={marker}", c["id"], *EXEC_SHELLS[body.shell],
             stdin=slave, stdout=slave, stderr=slave,
             start_new_session=True, preexec_fn=_set_ctty,
@@ -833,8 +949,51 @@ async def api_exec_start(name: str, container: str, body: ExecStart):
     finally:
         os.close(slave)
     sid = secrets.token_urlsafe(18)
-    _exec_sessions[sid] = ExecSession(sid, c, proc, master, marker, body.root)
-    return {"id": sid, "container": c["name"], "shell": body.shell, "root": body.root}
+    _exec_sessions[sid] = ExecSession(sid, c, proc, master, marker, user)
+    return {"id": sid, "container": c["name"], "shell": body.shell, "root": body.root, "user": body.user}
+
+
+class SnippetRun(BaseModel):
+    id: str
+
+
+@app.post("/api/projects/{name}/containers/{container}/snippet")
+async def api_container_snippet(name: str, container: str, body: SnippetRun):
+    """Run a snippet of snippets.yaml with `sh -c` in the container. Only the id comes from the
+    client. A failing command is a normal result (200, ok: false + exit code)."""
+    c = await project_container(name, container)
+    target = {"project": name, "service": c["service"], "container": c["name"], "image": c["image"]}
+    snippet = next((s for s in load_snippets()[0] if s["id"] == body.id and snippet_matches(s, target)), None)
+    if not snippet:
+        raise HTTPException(409, f"{SNIPPETS_NAME} has changed – open the snippet list again")
+    if c["status"] != "running":
+        raise HTTPException(400, "The container is not running")
+    marker = secrets.token_hex(8)
+    proc = await asyncio.create_subprocess_exec(
+        "docker", "exec", *exec_user_args(snippet["user"]), "-e", f"CM_EXEC={marker}", c["id"],
+        "sh", "-c", snippet["run"],
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    buf, total = bytearray(), 0
+
+    async def pump() -> int:
+        nonlocal total
+        while chunk := await proc.stdout.read(65536):
+            total += len(chunk)
+            buf.extend(chunk[:max(0, SNIPPET_MAX_OUTPUT - len(buf))])
+        return await proc.wait()
+
+    timed_out = False
+    try:
+        code = await asyncio.wait_for(pump(), snippet["timeout"])
+    except asyncio.TimeoutError:
+        timed_out, code = True, None
+    finally:
+        if proc.returncode is None:  # timeout or cancelled
+            proc.kill()
+            kill_marked(c["id"], snippet["user"], marker)
+            await proc.wait()
+    return {"ok": code == 0, "code": code, "timedOut": timed_out, "truncated": total > len(buf),
+            "output": buf.decode(errors="replace").replace("\r\n", "\n").rstrip()}
 
 
 def exec_session(sid: str) -> ExecSession:
@@ -1089,6 +1248,10 @@ async def validate_content(path: Path, content: str) -> dict:
         except yaml.YAMLError as e:
             mark = getattr(e, "problem_mark", None)
             return {"ok": False, "checked": True, "output": str(e), "line": mark.line + 1 if mark else 0}
+        if path == Path(COMPOSE_DIR, SNIPPETS_NAME):
+            errors = parse_snippets(content)[1]
+            return {"ok": not errors, "checked": True, "output": "\n".join(msg for _, msg in errors),
+                    "line": errors[0][0] if errors else 0}
         return {"ok": True, "checked": True, "output": "", "line": 0}
     if ext == ".json":
         try:
@@ -1215,6 +1378,16 @@ class FileNew(BaseModel):
 NEW_FILE_TEMPLATES = {
     # a new docker-compose-<key>.yaml becomes a stack (Up / Down / Pull / Edit)
     "compose": "services:\n  app:\n    image: \n    restart: unless-stopped\n",
+    SNIPPETS_NAME: """# Commands offered by the \u26a1 button of the matching containers.
+# match: project, service, container, image - globs, all given keys must match;
+#        without match the snippet is offered on every container
+# optional: user: root, confirm: true, timeout: 60 (seconds)
+- name: Uptime
+  # match: { project: my-project, image: "*nginx*" }
+  run: |
+    whoami
+    uptime
+""",
 }
 
 
@@ -1232,7 +1405,8 @@ async def api_fs_new(body: FileNew):
     if not rel_dir and name == BACKUP_DIR_NAME:
         raise HTTPException(400, "Invalid file name")
     path, rel = resolve_rel(f"{rel_dir}/{name}" if rel_dir else name)
-    content = NEW_FILE_TEMPLATES["compose"] if COMPOSE_FILE_RE.match(name) and not rel_dir else ""
+    template = "compose" if COMPOSE_FILE_RE.match(name) else name
+    content = NEW_FILE_TEMPLATES.get(template, "") if not rel_dir else ""
     try:
         # O_EXCL: fails if the file (or a symlink with that name) already exists
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)

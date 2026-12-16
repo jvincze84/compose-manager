@@ -89,7 +89,14 @@ configuration and API.
     `docker kill --signal`). The value is always read from the label on the server, never
     taken from the request. `action_labels()` (one `docker inspect`) feeds `/services`
     (`haproxyConfig`, `reloadSignal`): `compose ps` joins labels with commas, unparsable.
-  - Exec (shell): `POST …/containers/{c}/exec {cols, rows, shell, root}` (`EXEC_SHELLS`:
+  - Snippets: `COMPOSE_DIR/snippets.yaml` (list of `name`, `run`, `match`, `user`, `confirm`,
+    `timeout`), re-read per request by `load_snippets()`; `parse_snippets()` skips bad entries and
+    returns `(line, error)`s (also used by `validate_content()`). `snippet_matches()` = `fnmatchcase`
+    globs, AND over keys, OR within a list. `/services` carries the matching ones (`snippets`,
+    `snippetsError`). `POST …/containers/{c}/snippet {id}`: id = content hash, looked up and matched
+    again on the server (changed file → 409; script text is never taken from the request);
+    `docker exec [-u] sh -c`, output capped, timeout → `kill_marked()` (same `CM_EXEC` marker as shells).
+  - Exec (shell): `POST …/containers/{c}/exec {cols, rows, shell, root, user}` (`EXEC_SHELLS`:
     auto = bash if present else sh, bash, sh; `root` → `-u 0`) → `ExecSession` in
     `_exec_sessions` (max `EXEC_MAX_SESSIONS` = 8). `docker exec -it` runs on a
     `pty.openpty()` pair (the docker CLI is a session leader with the pty as
@@ -102,7 +109,7 @@ configuration and API.
     `EXEC_IDLE_SEC` (60) with no stream attached. **Killing `docker exec` does not
     stop the process in the container** (verified), so each shell gets
     `CM_EXEC=<random marker>` (not the session id) and `close()` runs `EXEC_KILL`
-    via `docker exec` **as the shell's user** (`-u 0` only for root shells: without
+    (`kill_marked()`) via `docker exec` **as the shell's user** (`-u 0` only for root shells: without
     CAP_SYS_PTRACE even root can't read another uid's `/proc/*/environ` — verified):
     HUP, then KILL every process whose environ has the marker. SSE + POST instead of
     WebSocket on purpose: the basic auth middleware is HTTP-only, uvicorn would need
@@ -242,6 +249,11 @@ configuration and API.
     keyboard), font size A−/A+ in the header (localStorage `termFont`), shell select +
     root toggle in the header (`termShell`, `termRoot`; change = reconnect),
     `sendBeacon` close on pagehide. Uses `jsonPost()` from `files.js`.
+  - `snippets.js`: the ⚡ `<dialog id="snippets">` (`openSnippets` / `closeSnippets`, history state
+    `snippets`; the next view takes the entry over with `replaceState`). Run → card output box;
+    Insert → `openExec(project, ctr, {insert, user})`: `execInsert()` types the text 300 ms after the
+    last prompt output, never starting it: bracketed paste if the shell enabled it, otherwise
+    multi-line text as `eval '…'` (an open quote keeps the newlines from executing).
   - **All scripts share one global scope** (classic `<script>`s): a top-level
     `const`/`let`/`class` declared in two files is a SyntaxError that silently kills
     the whole later file (happened with `jsonPost` → the exec button did nothing).
@@ -327,6 +339,9 @@ network, repo mounted read-only; `npm install playwright` is cached in `/tmp/cm-
   scroll with touch here); the touched point must not be under the fixed bars.
 - `container-actions.test.mjs` — self-contained (fake API): Check / Reload buttons by label,
   their results and layout; `SHOTS=<dir>` env saves screenshots.
+- `snippets.test.mjs` — end to end like `exec-follow`: `cmtest` with services `web` (busybox, must sort
+  first, with some log lines) and `zdeb` (`debian:stable-slim` = bash), `cm-test` with a writable `COMPOSE_DIR`
+  containing `snippets.example.yaml` as `snippets.yaml`. `SHOTS=<dir>` as above.
 - Verified: the e2e test fails on the pre-fix `term.js` and passes on the fix.
 - Add a test here when fixing a UI bug that needs a real browser. Synthetic scroll gestures:
   `page.mouse.wheel` (desktop), a dispatched `touchmove` event (phone) — Playwright's `page.click`
@@ -345,6 +360,8 @@ network, repo mounted read-only; `npm install playwright` is cached in `/tmp/cm-
   ≥ `START_GRACE_SEC`. Exit code 0 containers don't count as failures.
 - CPU % is per core (100 % = 1 core), as `docker stats` reports it; bars are
   normalised by `ncpu`.
+- Snippets live in one file in `COMPOSE_DIR`, not in container labels / annotations (user's decision):
+  no recreate after a change, no `$$` escaping, works for projects outside `COMPOSE_DIR` too.
 - App name via env (`APP_NAME`, `APP_SHORT_NAME`) rather than a UI setting.
 
 ## Ideas / possible next steps

@@ -8,7 +8,7 @@ const state = {
   open: new Set(JSON.parse(localStorage.getItem("open") || "[]")),
   services: {},   // name -> [service]
   busy: {},       // name -> action
-  busyCtr: {},    // container name -> "restart" | "check" | "reload" (running)
+  busyCtr: {},    // container name -> "restart" | "check" | "reload" | "snippet" (running)
   output: {},     // name -> {ok, text, title, running, collapsed; follow, top = scroll state}
   filter: "",
   stateFilter: localStorage.getItem("stateFilter") || "all",
@@ -177,6 +177,8 @@ function containerButtonsHtml(p, s) {
       title="${esc(`Check the config: haproxy -c -f ${s.haproxyConfig}`)}" ${off}>${busy === "check" ? "…" : "Check"}</button>` : ""}
     ${s.reloadSignal ? `<button class="small-btn c-reload" data-act="creload" ${data} data-signal="${esc(s.reloadSignal)}"
       title="${esc(`Reload: docker kill -s ${s.reloadSignal}`)}" ${off}>${busy === "reload" ? "…" : "Reload"}</button>` : ""}
+    ${s.snippets?.length || s.snippetsError ? `<button class="small-btn c-snip" data-act="snippets" ${data}
+      title="Snippets (snippets.yaml)" aria-label="Snippets" ${off}>${busy === "snippet" ? "…" : "⚡"}</button>` : ""}
     <button class="small-btn c-restart" data-act="crestart" ${data}
       title="Restart this container" aria-label="Restart container" ${locked ? "disabled" : ""}>${busy === "restart" ? "…" : "↻"}</button>
     <button class="small-btn c-exec" data-act="exec" ${data}
@@ -516,10 +518,14 @@ async function doContainerCheck(name, ctr) {
   } finally {
     delete state.busyCtr[ctr];
     render();
-    // the box is at the top of the card, the button can be far below it
-    [...document.querySelectorAll("#projects .outbox-body")].find((el) => el.dataset.name === name)
-      ?.closest(".outbox").scrollIntoView({ block: "center" });
+    showOutput(name);
   }
+}
+
+// the output box is at the top of the card, the container's button can be far below it
+function showOutput(name) {
+  [...document.querySelectorAll("#projects .outbox-body")].find((el) => el.dataset.name === name)
+    ?.closest(".outbox").scrollIntoView({ block: "center" });
 }
 
 // send the signal of the container's reload label
@@ -780,6 +786,7 @@ $("#projects").addEventListener("click", (e) => {
   else if (act === "crestart") doContainerRestart(name, ctr);
   else if (act === "ccheck") doContainerCheck(name, ctr);
   else if (act === "creload") doContainerReload(name, ctr, signal);
+  else if (act === "snippets") openSnippets(name, ctr);
   else if (act === "exec") openExec(name, ctr);
   else if (act === "clear-output") { delete state.output[name]; render(); }
   else if (act === "out-toggle") {
@@ -859,7 +866,8 @@ document.addEventListener("keydown", (e) => {
 $("#log-bottom").addEventListener("click", () => { const o = $("#log-output"); o.scrollTop = o.scrollHeight; });
 // the Android "back" button closes the log view / editor / shell
 window.addEventListener("popstate", () => {
-  if (!$("#logview").classList.contains("hidden")) closeLogs(true);
+  if ($("#snippets").open) closeSnippets(true);
+  else if (!$("#logview").classList.contains("hidden")) closeLogs(true);
   else if (!$("#termview").classList.contains("hidden")) closeExec(true);
   else if (!$("#editor").classList.contains("hidden")) editorPopstate();
 });

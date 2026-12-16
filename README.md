@@ -28,6 +28,8 @@ Docker socket.
   per container **↻ restart** (`docker restart`), **>_ shell** and **Log**
 - **HAProxy config check** and **reload** (send a signal) per container, enabled
   with container labels (see *Container labels*)
+- **Snippets** (⚡): your own commands from `COMPOSE_DIR/snippets.yaml`, offered on the
+  matching containers; run them or insert them into a shell (see *Snippets*)
 - **Shell in a container** (`>_`): an interactive terminal (`docker exec -it`;
   auto = `bash` if the image has it, otherwise `sh`, or pick one; optionally
   as **root**) in the browser — colours, `vi`,
@@ -222,6 +224,46 @@ Labels are fixed when a container is created: recreate it (**Up**) after adding 
 Reload only reports whether the signal was sent; whether the service accepted the new
 config is in its log. It does not run Check first.
 
+### Snippets (⚡)
+
+Frequently used commands live in one file, `COMPOSE_DIR/snippets.yaml`. Create it in the editor
+with **＋ New file** (it starts from a template). Changes apply at once, containers are not recreated.
+
+```yaml
+- name: List databases
+  match: { image: "*postgres*" }
+  run: psql -U "$POSTGRES_USER" -l
+
+- name: Flush cache
+  match: { project: immich-app, service: redis }
+  run: redis-cli FLUSHALL
+  confirm: true
+
+- name: Who and how long
+  run: |
+    whoami
+    uptime
+```
+
+| Key | Meaning |
+|---|---|
+| `name`, `run` | Title and shell script (required). `$` needs no escaping. |
+| `match` | `project`, `service`, `container`, `image`: a glob pattern or a list of them (any may match). All given keys must match; the image is compared as a whole, so use `*postgres*`. Without `match` the snippet is offered on every container. |
+| `user` | Run as this user (`root`, `1000`, `user:group`) instead of the container's default |
+| `confirm` | `true`: ask before **Run** |
+| `timeout` | Seconds (default 60, max 3600); after that the command is killed in the container |
+
+Containers with a matching snippet get a **⚡** button (usable while they are running):
+
+- **▶ Run** executes it with `sh -c` in the container and shows the output (max 256 KiB) and a
+  non-zero exit code on the card. There is no input and no terminal.
+- **>_** opens a shell with the command typed in but **not started**, for interactive commands or
+  ones you want to change first. In shells without bracketed paste (`sh`, bash < 5.1) a multi-line
+  snippet is inserted as `eval '…'`, because a plain newline would already start it.
+
+Invalid entries are skipped and listed in the ⚡ dialog (shown on every container then); the editor's
+**✓ Check** and Save report them too. Don't put secrets into the file: the commands are sent to the browser.
+
 ### Shell in a container (`>_`)
 
 Each container row has a **>_** button (only for running containers). It opens
@@ -318,7 +360,8 @@ between that backup and the editor's current content.
 | `POST /api/projects/{name}/containers/{container}/restart` | `docker restart` one container of the project |
 | `POST /api/projects/{name}/containers/{container}/haproxy-check` | `haproxy -c -f <haproxy.config.location>` in the container → `{ok, command, output}` (200 for an invalid config too; 400 without the label) |
 | `POST /api/projects/{name}/containers/{container}/reload` | Send the `compose.manager.reload.signal` signal (400 without the label) |
-| `POST /api/projects/{name}/containers/{container}/exec` | Start a shell `{cols, rows, shell: auto\|bash\|sh, root}` → `{id}` (running containers only, 429 above 8 shells) |
+| `POST /api/projects/{name}/containers/{container}/snippet` | Run a snippet `{id}` (from `/services`) → `{ok, code, output, timedOut, truncated}`; 409 if `snippets.yaml` has changed |
+| `POST /api/projects/{name}/containers/{container}/exec` | Start a shell `{cols, rows, shell: auto\|bash\|sh, root, user}` → `{id}` (running containers only, 429 above 8 shells) |
 | `GET /api/exec/{id}/stream` | Terminal output (SSE, JSON strings); `event: end` with the exit code |
 | `POST /api/exec/{id}/input` | Keystrokes `{data}` |
 | `POST /api/exec/{id}/resize` | Terminal size `{cols, rows}` |
@@ -354,6 +397,7 @@ app/static/            Frontend: plain HTML/CSS/JS, no build step
   app.js, style.css     project list, actions, log view
   files.js, editor.js  file browser + code editor
   term.js, exec.js     terminal emulator + shell view
+  snippets.js          snippet dialog (⚡)
   sw.js                service worker (bump CACHE when static files change)
   manifest.webmanifest name/short_name are overridden by the backend
 tests/browser/        headless-Chromium tests (Playwright in Docker): tests/browser/run.sh
