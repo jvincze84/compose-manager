@@ -6,6 +6,8 @@
 const ex = {
   term: null, sid: null, es: null, project: null, container: null,
   out: "", sending: false, resizeTimer: 0,
+  user: "",            // docker exec -u <user> (snippet with `user:`), "" = default / root toggle
+  insert: "", insertTimer: 0,  // text typed at the first prompt (not started)
 };
 const TERM_FONT_KEY = "termFont";
 const TERM_SHELL_KEY = "termShell";  // auto | bash | sh
@@ -34,7 +36,14 @@ function execTerm() {
 
 function execState(text) { $("#term-state").textContent = text; }
 
-async function openExec(project, container) {
+// opts (snippets): {insert, user} = text to put at the prompt, user of the shell
+async function openExec(project, container, opts = null) {
+  const user = opts?.user || "";
+  const isRoot = ["root", "0"].includes(user);
+  ex.user = isRoot ? "" : user;
+  ex.insert = opts?.insert || "";
+  // a snippet decides about root itself; the remembered toggle is for normal shells
+  execSetRoot(opts ? isRoot : localStorage.getItem(TERM_ROOT_KEY) === "1");
   ex.project = project;
   ex.container = container;
   $("#term-title").textContent = container;
@@ -60,7 +69,7 @@ async function execConnect() {
   let r;
   try {
     r = await api(`api/projects/${encodeURIComponent(ex.project)}/containers/${encodeURIComponent(ex.container)}/exec`,
-      jsonPost({ cols: term.cols, rows: term.rows, shell: $("#term-shell").value, root: execRoot() }));
+      jsonPost({ cols: term.cols, rows: term.rows, shell: $("#term-shell").value, root: execRoot(), user: ex.user }));
   } catch (e) {
     term.write(`\x1b[31m${e.message}\x1b[0m\r\n`);
     execState("error");
@@ -68,11 +77,17 @@ async function execConnect() {
     return;
   }
   ex.sid = r.id;
-  $("#term-title").textContent = `${r.container}${r.root ? " (root)" : ""}`;
+  $("#term-title").textContent = `${r.container}${r.user ? ` (${r.user})` : r.root ? " (root)" : ""}`;
   const es = new EventSource(`api/exec/${r.id}/stream`);
   ex.es = es;
   es.onopen = () => execState("connected");
-  es.onmessage = (ev) => term.write(JSON.parse(ev.data));
+  es.onmessage = (ev) => {
+    term.write(JSON.parse(ev.data));
+    if (ex.insert) {  // wait until the prompt is complete
+      clearTimeout(ex.insertTimer);
+      ex.insertTimer = setTimeout(execInsert, 300);
+    }
+  };
   es.addEventListener("end", (ev) => {
     es.close();
     if (ex.es !== es) return;
@@ -94,7 +109,22 @@ async function execConnect() {
   term.focus();
 }
 
+// Put ex.insert at the prompt without starting it. A newline would run the line unless the
+// shell has bracketed paste (bash >= 5.1), so elsewhere multi-line text becomes eval '...':
+// inside the open quote the shell only waits for more. Without a TAB (= completion).
+function execInsert() {
+  const text = ex.insert;
+  ex.insert = "";
+  if (!text || !ex.sid) return;
+  if (ex.term.modes.paste) ex.term.paste(text);
+  else {
+    const t = text.replace(/\t/g, "    ");
+    ex.term.paste(t.includes("\n") ? `eval '${t.replace(/'/g, "'\\''")}'` : t);
+  }
+}
+
 function execDisconnect() {
+  clearTimeout(ex.insertTimer);
   if (ex.es) { ex.es.close(); ex.es = null; }
   if (ex.sid) { fetch(`api/exec/${ex.sid}/close`, { method: "POST" }).catch(() => {}); ex.sid = null; }
   ex.out = "";
@@ -192,6 +222,7 @@ $("#term-shell").addEventListener("change", (e) => {
 });
 $("#term-root").addEventListener("click", () => {
   execSetRoot(!execRoot());
+  ex.user = "";
   localStorage.setItem(TERM_ROOT_KEY, execRoot() ? "1" : "");
   execConnect();
 });

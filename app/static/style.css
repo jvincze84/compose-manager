@@ -120,6 +120,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .svc-main { flex: 1; min-width: 0; }
 .svc-main .muted { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .svc .small-btn { flex: none; }
+.svc-btns { flex: none; display: flex; gap: 10px; }
+/* Check / Reload / snippets make the row too wide for phones -> buttons on their own line */
+@media (max-width: 720px) { .svc-btns:has(.c-check, .c-reload, .c-snip) { flex-basis: 100%; justify-content: flex-end; } }
 
 .small-btn {
   padding: 5px 10px; border-radius: 8px; border: 1px solid var(--border);
@@ -512,8 +515,59 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 /* ---------- containers: restart / exec ---------- */
 .svc .small-btn.c-restart { color: var(--yellow); }
+.svc .small-btn.c-check { color: var(--green); }
+.svc .small-btn.c-reload { color: var(--blue); }
+.svc .small-btn.c-snip { color: var(--yellow); }
 .svc .small-btn.c-exec { color: #a78bfa; font-family: ui-monospace, Menlo, Consolas, monospace; }
 .svc .small-btn:disabled { opacity: 0.35; cursor: default; }
+
+/* ---------- snippets ---------- */
+.snippets {
+  width: min(560px, calc(100vw - 24px)); max-height: min(80vh, 80dvh); padding: 0; overflow: auto;
+  background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 14px;
+}
+.snippets::backdrop { background: rgba(0, 0, 0, 0.6); }
+.snip-head {
+  position: sticky; top: 0; display: flex; align-items: center; gap: 10px;
+  padding: 10px 14px; background: var(--card); border-bottom: 1px solid var(--border);
+}
+.snip-error { margin: 12px 14px 0; padding: 8px 10px; border: 1px solid var(--red); border-radius: 8px; color: #f87171; font-size: 0.78rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.snip-last { margin: 12px 14px 0; border: 1px solid var(--border); border-radius: 8px; font-size: 0.85rem; }
+.snip-last summary { padding: 9px 10px; cursor: pointer; overflow-wrap: anywhere; }
+.snip-past {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; width: 100%; padding: 9px 10px;
+  border: 0; border-top: 1px dashed var(--border); background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.snip-past:hover { background: var(--card2); }
+.snip-past strong { min-width: 0; overflow-wrap: anywhere; }
+.snip-past .muted { margin-left: auto; font-variant-numeric: tabular-nums; }
+.run-ok { color: var(--green); }
+.run-err { color: #f87171; }
+/* live output of a run */
+.run { width: min(1000px, calc(100vw - 24px)); height: min(80vh, 80dvh); overflow: hidden; }
+.run[open] { display: flex; flex-direction: column; }
+.run .snip-head { flex: none; }
+.run-out {
+  flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; background: #050811; color: #cbd5e1; outline: 0;
+  font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.run.running { border-color: var(--blue); }
+.run.ok #run-state { color: var(--green); }
+.run.err { border-color: var(--red); }
+.run.err #run-state { color: #f87171; }
+#run-stop { color: var(--red); padding: 8px 12px; }
+.snip-list { padding: 0 14px 8px; }
+.snip { padding: 12px 0; border-bottom: 1px dashed var(--border); }
+.snip:last-child { border-bottom: 0; }
+.snip-row { display: flex; align-items: center; gap: 8px; }
+.snip-row strong { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.snip-row .small-btn { flex: none; padding: 8px 12px; }
+.snip-run { color: var(--green); }
+.snip-insert { color: #a78bfa; font-family: ui-monospace, Menlo, Consolas, monospace; }
+.snip pre {
+  margin: 8px 0 0; padding: 8px 10px; max-height: 8.5em; overflow: auto; border-radius: 8px; background: #050811;
+  color: #cbd5e1; font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; white-space: pre;
+}
 
 /* ---------- exec: terminal ---------- */
 .termview { bottom: auto; height: 100%; }

@@ -221,7 +221,7 @@ function showEditor() {
   $("#editor").classList.remove("hidden");
   $("#editor").setAttribute("aria-hidden", "false");
   document.body.style.overflow = "hidden";
-  history.pushState({ editor: true }, "");
+  if (!history.state?.editor) history.pushState({ editor: true }, "");
 }
 
 // "Editor" button: with the file browser, reopening the last dir / file

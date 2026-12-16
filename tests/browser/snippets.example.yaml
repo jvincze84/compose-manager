@@ -1,0 +1,39 @@
+# COMPOSE_DIR/snippets.yaml of the instance used by snippets.test.mjs
+- name: multi
+  match: { project: cmtest }
+  run: |
+    echo "it's one"
+    echo "<b>two</b>"
+- name: only web
+  match: { project: "cm*", service: [web, other] }
+  run: hostname
+- name: only deb
+  match: { image: "debian*" }
+  run: cat /etc/debian_version
+- name: fails
+  run: echo oops >&2; exit 3
+- name: asks
+  run: echo asked
+  confirm: true
+- name: as nobody
+  run: id -un
+  user: nobody
+- name: slow
+  match: { service: web }
+  run: echo started; sleep 987
+  timeout: 2
+- name: big
+  match: { service: web }
+  run: seq 1 400000
+- name: stream
+  match: { service: web }
+  run: |
+    echo begin
+    i=1; while [ $i -le 60 ]; do echo "row $i"; i=$((i+1)); sleep 0.1; done
+    printf 'p 10%%\rp 99%%\r'; sleep 0.3; printf '\033[32mp 100%%\033[0m\n\nend\n'
+- name: forever
+  match: { service: web }
+  run: echo waiting; sleep 654
+- name: typo
+  match: { projekt: cmtest }
+  run: echo never

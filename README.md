@@ -26,6 +26,10 @@ Docker socket.
   network and disk I/O, PIDs, published ports, compose file path
 - **Per-service details:** state, health, image, ports, CPU and memory bars;
   per container **↻ restart** (`docker restart`), **>_ shell** and **Log**
+- **HAProxy config check** and **reload** (send a signal) per container, enabled
+  with container labels (see *Container labels*)
+- **Snippets** (⚡): your own commands from `COMPOSE_DIR/snippets.yaml`, offered on the
+  matching containers; run them or insert them into a shell (see *Snippets*)
 - **Shell in a container** (`>_`): an interactive terminal (`docker exec -it`;
   auto = `bash` if the image has it, otherwise `sh`, or pick one; optionally
   as **root**) in the browser — colours, `vi`,
@@ -196,6 +200,78 @@ A full-screen editor with a **file browser** for the whole `COMPOSE_DIR`
   (root-only). To undo, move it back on the host. The trash is never pruned.
 - Files are rewritten in place, so owner and permissions are preserved.
 
+### Container labels (Check / Reload)
+
+Two optional labels add buttons to a container's row (usable while it is running):
+
+| Label | Button |
+|---|---|
+| `haproxy.config.location` | **Check** runs `haproxy -c -f <value>` in the container and shows on the card that the config is OK, or the error messages (warnings too). The value is the path **inside the container**. |
+| `compose.manager.reload.signal` | **Reload** sends this signal to the container after a confirmation (`docker kill -s <value>`), e.g. `HUP` or `SIGUSR2`. |
+
+```yaml
+services:
+  haproxy:
+    image: haproxy:lts
+    volumes:
+      - ./haproxy:/usr/local/etc/haproxy:ro
+    labels:
+      haproxy.config.location: /usr/local/etc/haproxy/haproxy.cfg
+      compose.manager.reload.signal: SIGUSR2
+```
+
+Labels are fixed when a container is created: recreate it (**Up**) after adding them.
+Reload only reports whether the signal was sent; whether the service accepted the new
+config is in its log. It does not run Check first.
+
+### Snippets (⚡)
+
+Frequently used commands live in one file, `COMPOSE_DIR/snippets.yaml`. Create it in the editor
+with **＋ New file** (it starts from a template). Changes apply at once, containers are not recreated.
+
+```yaml
+- name: List databases
+  match: { image: "*postgres*" }
+  run: psql -U "$POSTGRES_USER" -l
+
+- name: Flush cache
+  match: { project: immich-app, service: redis }
+  run: redis-cli FLUSHALL
+  confirm: true
+
+- name: Who and how long
+  run: |
+    whoami
+    uptime
+```
+
+| Key | Meaning |
+|---|---|
+| `name`, `run` | Title and shell script (required). `$` needs no escaping. |
+| `match` | `project`, `service`, `container`, `image`: a glob pattern or a list of them (any may match). All given keys must match; the image is compared as a whole, so use `*postgres*`. Without `match` the snippet is offered on every container. |
+| `user` | Run as this user (`root`, `1000`, `user:group`) instead of the container's default |
+| `confirm` | `true`: ask before **Run** |
+| `timeout` | Seconds (max 86400); after that the command is killed in the container. Default: no limit |
+
+Containers with a matching snippet get a **⚡** button (usable while they are running):
+
+- **▶ Run** executes it with `sh -c` in the container and opens a window with the **live output**,
+  the elapsed time and at the end the exit code. **■ Stop** ends the command in the container.
+  - The command runs on the server: closing the window or the page, or losing the connection does
+    not stop it. Meanwhile the button is **⏳** and opens the output again.
+  - **Last runs** in the ⚡ window lists the last 5 runs of the container (start, duration, result);
+    tap one to see its output. They are kept in memory only: an app restart clears them, and the
+    oldest ones go earlier if all outputs together exceed 32 MiB.
+  - One run per container at a time; the last 1 MiB of the output is kept.
+  - There is no input and no terminal. Some programs hold back (buffer) their output when it is not
+    a terminal, so it arrives in larger pieces; use **>_** for those.
+- **>_** opens a shell with the command typed in but **not started**, for interactive commands or
+  ones you want to change first. In shells without bracketed paste (`sh`, bash < 5.1) a multi-line
+  snippet is inserted as `eval '…'`, because a plain newline would already start it.
+
+Invalid entries are skipped and listed in the ⚡ dialog (shown on every container then); the editor's
+**✓ Check** and Save report them too. Don't put secrets into the file: the commands are sent to the browser.
+
 ### Shell in a container (`>_`)
 
 Each container row has a **>_** button (only for running containers). It opens
@@ -290,7 +366,12 @@ between that backup and the editor's current content.
 | `POST /api/fs/diff` | Unified diff of `{path, id}` backup vs. `{content}` |
 | `GET /api/projects/{name}/logs?tail=200&follow=true&service=` | Log stream (SSE) |
 | `POST /api/projects/{name}/containers/{container}/restart` | `docker restart` one container of the project |
-| `POST /api/projects/{name}/containers/{container}/exec` | Start a shell `{cols, rows, shell: auto\|bash\|sh, root}` → `{id}` (running containers only, 429 above 8 shells) |
+| `POST /api/projects/{name}/containers/{container}/haproxy-check` | `haproxy -c -f <haproxy.config.location>` in the container → `{ok, command, output}` (200 for an invalid config too; 400 without the label) |
+| `POST /api/projects/{name}/containers/{container}/reload` | Send the `compose.manager.reload.signal` signal (400 without the label) |
+| `POST /api/projects/{name}/containers/{container}/snippet` | Start a snippet `{id}` (from `/services`) → `{id, name, running}` of the run; 409 if one is running in the container or `snippets.yaml` has changed |
+| `GET /api/snippet-runs/{id}/stream` | Output of a run from its beginning (SSE: `info`, `{text, skipped}` messages, `end` with `{ok, code, reason, seconds}`); resumes with `Last-Event-ID` |
+| `POST /api/snippet-runs/{id}/stop` | End the command |
+| `POST /api/projects/{name}/containers/{container}/exec` | Start a shell `{cols, rows, shell: auto\|bash\|sh, root, user}` → `{id}` (running containers only, 429 above 8 shells) |
 | `GET /api/exec/{id}/stream` | Terminal output (SSE, JSON strings); `event: end` with the exit code |
 | `POST /api/exec/{id}/input` | Keystrokes `{data}` |
 | `POST /api/exec/{id}/resize` | Terminal size `{cols, rows}` |
@@ -326,6 +407,7 @@ app/static/            Frontend: plain HTML/CSS/JS, no build step
   app.js, style.css     project list, actions, log view
   files.js, editor.js  file browser + code editor
   term.js, exec.js     terminal emulator + shell view
+  snippets.js          snippet dialog (⚡) and live output
   sw.js                service worker (bump CACHE when static files change)
   manifest.webmanifest name/short_name are overridden by the backend
 tests/browser/        headless-Chromium tests (Playwright in Docker): tests/browser/run.sh

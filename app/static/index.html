@@ -204,6 +204,28 @@
     <div class="nstat" id="node-disk"><span class="nlbl">Disk /</span><span class="bar"><span></span></span><span class="nval">--</span></div>
   </footer>
 
+  <!-- Snippets of a container (snippets.js) -->
+  <dialog id="snippets" class="snippets">
+    <div class="snip-head">
+      <div class="logtitle"><strong>⚡ Snippets</strong><span id="snip-ctr" class="muted"></span></div>
+      <button id="snip-edit" class="small-btn" title="Open snippets.yaml in the editor">✎ Edit</button>
+      <button id="snip-close" class="icon-btn" aria-label="Close">✕</button>
+    </div>
+    <pre id="snip-error" class="snip-error hidden"></pre>
+    <details id="snip-last" class="snip-last hidden"></details>
+    <div id="snip-list" class="snip-list"></div>
+  </dialog>
+
+  <!-- Live output of a running snippet (snippets.js) -->
+  <dialog id="run" class="snippets run">
+    <div class="snip-head">
+      <div class="logtitle"><strong id="run-title"></strong><span class="muted"><span id="run-ctr"></span> · <span id="run-state"></span></span></div>
+      <button id="run-stop" class="small-btn" title="End the command in the container">■ Stop</button>
+      <button id="run-close" class="icon-btn" aria-label="Close" title="Close (a running command goes on)">✕</button>
+    </div>
+    <div id="run-out" class="run-out" tabindex="0"></div>
+  </dialog>
+
   <div id="toast" class="toast hidden"></div>
 
   <script src="editor.js"></script>
@@ -211,5 +233,6 @@
   <script src="files.js"></script>
   <script src="term.js"></script>
   <script src="exec.js"></script>
+  <script src="snippets.js"></script>
 </body>
 </html>
