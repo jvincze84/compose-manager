@@ -67,6 +67,24 @@ for (const [label, opts] of [["ultrawide", { viewport: { width: 2560, height: 12
   const vis = (s) => page.isVisible(s);
   const tab = (view) => page.click(`#viewbar [data-view="${view}"]`);
 
+  if (!phone) {
+    const width = () => page.evaluate(() => document.querySelector(".main").clientWidth);
+    const before = await width();
+    await page.click("#side-toggle");
+    check(`${label}: the project list can be hidden`, !(await vis("#plist")) && (await width()) > before && await fits());
+    await page.reload(); await page.waitForSelector(".pitem", { state: "attached" });
+    check(`${label}: it stays hidden after a reload`, !(await vis("#plist")));
+    await page.click("#side-toggle");
+    check(`${label}: and can be shown again`, await vis("#plist") && (await width()) === before);
+    await page.click("#open-editor"); await page.waitForSelector("#ed-tree .tr");
+    await page.click("#tree-close");
+    check(`${label}: the file list can be closed`, !(await vis("#ed-tree")) && !(await vis("#ed-split")) && await vis("#ed-tree-btn"));
+    await page.click("#ed-close"); await page.click("#open-editor"); await wait();
+    check(`${label}: it stays closed when the editor is reopened`, !(await vis("#ed-tree")));
+    await page.click("#ed-tree-btn");
+    check(`${label}: 📁 shows it again`, await vis("#ed-tree"));
+    await page.click("#ed-close"); await wait();
+  } else check(`${label}: no list toggle`, !(await vis("#side-toggle")));
   check(`${label}: compose file projects first, then the others`,
     JSON.stringify(await list()) === JSON.stringify(["Compose file", "demo", "stack2", "No compose file", "alpha", "zeta"]), await list());
   await page.click('[data-group="nostack"]');

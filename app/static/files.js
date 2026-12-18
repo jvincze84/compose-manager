@@ -227,7 +227,7 @@ async function openFileEditor() {
   $("#ed-title").textContent = "Editor";
   $("#ed-file").classList.add("hidden");
   showEditor();
-  treeShow(true);
+  treeShow(!WIDE.matches || treeWanted());
   await treeLoad(ed.dir);
   if (ed.tab) return;
   if (WIDE.matches) {  // reopen the tabs of last time (on phones the file list is shown instead)
@@ -251,7 +251,7 @@ async function openEditor(name, file) {
   sel.innerHTML = p.stack.editable.map((f) => `<option value="${esc(f)}">${esc(f)}</option>`).join("");
   sel.classList.remove("hidden");
   showEditor();
-  treeShow(WIDE.matches);
+  treeShow(WIDE.matches && treeWanted());
   await edOpen(file || p.stack.editable[0]);
   const path = ed.path || "";
   treeLoad(path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
@@ -309,6 +309,13 @@ const dirtyLeaveMsg = () => {
 };
 
 // ------------------------------------------------------------------ file browser
+// wide screens remember a file list closed by the user (on phones it is an overlay, not remembered)
+const treeWanted = () => !localStorage.getItem("edTreeClosed");
+function treeToggle(on) {
+  if (WIDE.matches) localStorage.setItem("edTreeClosed", on ? "" : "1");
+  treeShow(on);
+}
+
 function treeShow(on) {
   $("#ed-tree").classList.toggle("hidden", !on);
   $("#ed-tree-btn").classList.toggle("active", on);
@@ -754,7 +761,8 @@ document.addEventListener("keydown", (e) => {
 });
 $("#open-editor").addEventListener("click", openFileEditor);
 $("#ed-close").addEventListener("click", () => closeEditor());
-$("#ed-tree-btn").addEventListener("click", () => treeShow($("#ed-tree").classList.contains("hidden")));
+$("#ed-tree-btn").addEventListener("click", () => treeToggle($("#ed-tree").classList.contains("hidden")));
+$("#tree-close").addEventListener("click", () => treeToggle(false));
 $("#ed-file").addEventListener("change", (e) => edOpen(e.target.value));
 $("#ed-save").addEventListener("click", () => edSave());
 $("#ed-discard").addEventListener("click", edDiscard);

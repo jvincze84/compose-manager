@@ -47,6 +47,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 @media (min-width: 1500px) { .side { width: 340px; } }
 @media (min-width: 900px) {
   .to-list { display: none; }
+  body.side-closed .side { display: none; }
 }
 @media (min-width: 900px) and (max-width: 1199px) {
   .side { width: 250px; }
@@ -67,6 +68,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
   background: var(--bg); border-bottom: 1px solid var(--border);
 }
 .topbar h1 { font-size: 1.1rem; margin: 0; }
+.side-toggle { flex: none; margin-right: 10px; }
+.side-toggle + h1 { margin-right: auto; }
+@media (max-width: 899px) { .side-toggle { display: none; } }
 .topbar-actions { display: flex; align-items: center; gap: 10px; }
 
 .icon-btn {
@@ -482,6 +486,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
   .split { display: none; }
 }
 .tree-head { padding: 8px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+.tree-top { display: flex; align-items: flex-start; gap: 6px; }
+.tree-top .crumbs { flex: 1; min-width: 0; }
+#tree-close { flex: none; }
 .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; font-size: 0.85rem; }
 .crumbs button { background: none; border: 0; padding: 2px 4px; border-radius: 5px; color: #93c5fd; }
 .crumbs button:last-child { color: var(--text); font-weight: 600; }
@@ -747,4 +754,5 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .info-body pre { max-height: 40vh; overflow: auto; padding: 8px 10px; border-radius: 8px; background: #050811; font-size: 0.75rem; }
 .info-body summary { margin-top: 14px; cursor: pointer; color: var(--muted); }
 .info-env { display: flex; align-items: center; gap: 10px; }
+.info-raw summary .small-btn { margin-left: 10px; }
 @media (max-width: 520px) { .info-body dl { grid-template-columns: minmax(0, 1fr); } .info-body dd { margin-bottom: 6px; } }

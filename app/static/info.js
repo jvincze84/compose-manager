@@ -30,30 +30,46 @@ function infoHtml(d) {
     [p, to?.length ? to.map((x) => `${x.HostIp || "*"}:${x.HostPort}`).join(", ") : "not published"]);
   const cpus = h.NanoCpus ? h.NanoCpus / 1e9 : h.CpuQuota > 0 ? h.CpuQuota / (h.CpuPeriod || 100000) : 0;
   const raw = info.reveal ? d : { ...d, Config: { ...c, Env: (c.Env || []).map((e) => e.replace(/=.+/s, "=••••••")) } };
-  return infoSection("Container", infoList([
+  return infoSection("🐋 Container", infoList([
     ["Name", (d.Name || "").replace(/^\//, "")], ["ID", (d.Id || "").slice(0, 12)], ["Image", c.Image], ["Image ID", (d.Image || "").replace("sha256:", "").slice(0, 12)],
     ["Created", infoTime(d.Created)], ["Command", infoCmd(c.Cmd)], ["Entrypoint", infoCmd(c.Entrypoint)],
     ["Working dir", c.WorkingDir], ["User", c.User], ["Hostname", c.Hostname],
-  ])) + infoSection("State", infoList([
+  ])) + infoSection("ℹ️ State", infoList([
     ["Status", s.Status], ["Started", infoTime(s.StartedAt)], ["Finished", s.Running ? "" : infoTime(s.FinishedAt)],
     ["Exit code", s.Running ? "" : s.ExitCode], ["Error", s.Error], ["OOM killed", s.OOMKilled ? "yes" : ""],
     ["Restarts", d.RestartCount], ["Restart policy", h.RestartPolicy?.Name],
     ["Health", health?.Status], ["Health test", infoCmd(c.Healthcheck?.Test)],
     ["Last check", lastCheck ? `exit ${lastCheck.ExitCode}: ${lastCheck.Output.trim().slice(-500)}` : ""],
-  ])) + infoSection("Networks", Object.entries(n.Networks || {}).map(([name, net]) => infoList([
+  ])) + infoSection("🌐 Networks", Object.entries(n.Networks || {}).map(([name, net]) => infoList([
     ["Network", name], ["IP", net.IPAddress], ["IPv6", net.GlobalIPv6Address], ["Gateway", net.Gateway],
     ["Aliases", (net.Aliases || []).join(", ")], ["MAC", net.MacAddress],
-  ])).join("") || infoList([["Mode", h.NetworkMode]])) + infoSection("Ports", infoList(ports))
-    + infoSection("Mounts", infoList((d.Mounts || []).map((m) =>
+  ])).join("") || infoList([["Mode", h.NetworkMode]])) + infoSection("🔗 Ports", infoList(ports))
+    + infoSection("💾 Mounts", infoList((d.Mounts || []).map((m) =>
       [m.Destination, `${m.Type === "volume" ? m.Name : m.Source || m.Type}${m.RW ? "" : " (read-only)"}`])))
-    + infoSection("Resources", infoList([
+    + infoSection("🛠️ Resources", infoList([
       ["CPU limit", cpus ? fmtCpus(cpus) : ""], ["CPU set", h.CpusetCpus], ["Memory limit", h.Memory ? fmtBytes(h.Memory) : ""],
       ["Memory reservation", h.MemoryReservation ? fmtBytes(h.MemoryReservation) : ""], ["Privileged", h.Privileged ? "yes" : ""],
       ["Capabilities added", (h.CapAdd || []).join(", ")], ["Devices", (h.Devices || []).map((x) => x.PathOnHost).join(", ")],
     ]))
-    + (env.length ? `<h3 class="info-env">Environment <button class="small-btn" data-info="reveal" aria-pressed="${info.reveal}">${info.reveal ? "Hide values" : "Show values"}</button></h3>${infoList(env.map(([k, v]) => [k, v || " "]))}` : "")
-    + infoSection("Labels", infoList(Object.entries(c.Labels || {}).sort((a, b) => a[0].localeCompare(b[0]))))
-    + `<details class="info-raw"><summary>Raw docker inspect</summary><pre>${esc(JSON.stringify(raw, null, 2))}</pre></details>`;
+    + (env.length ? `<h3 class="info-env">⚙️ Environment <button class="small-btn" data-info="reveal" aria-pressed="${info.reveal}">${info.reveal ? "Hide values" : "Show values"}</button></h3>${infoList(env.map(([k, v]) => [k, v || " "]))}` : "")
+    + infoSection("🏷️ Labels", infoList(Object.entries(c.Labels || {}).sort((a, b) => a[0].localeCompare(b[0]))))
+    + `<details class="info-raw"><summary>Raw docker inspect <button class="small-btn" data-info="copy" title="Copy to clipboard (as shown: hidden environment values stay masked)" aria-label="Copy to clipboard">📋</button></summary><pre>${esc(JSON.stringify(raw, null, 2))}</pre></details>`;
+}
+
+// execCommand works on plain HTTP too (and inside a modal dialog); the listener supplies the text
+function infoCopy(btn) {
+  const text = $("#info-body .info-raw pre").textContent;
+  const done = (ok) => {
+    btn.textContent = ok ? "✓ Copied" : "Copy failed";
+    setTimeout(() => { btn.textContent = "📋"; }, 1500);
+  };
+  const supply = (e) => { e.preventDefault(); e.clipboardData.setData("text/plain", text); };
+  document.addEventListener("copy", supply);
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  document.removeEventListener("copy", supply);
+  if (ok || !navigator.clipboard?.writeText) return done(ok);
+  navigator.clipboard.writeText(text).then(() => done(true), () => done(false));
 }
 
 function infoRender() {
@@ -94,6 +110,11 @@ $("#info-close").addEventListener("click", () => closeInfo());
 $("#info").addEventListener("cancel", (e) => { e.preventDefault(); closeInfo(); });  // Esc
 $("#info").addEventListener("click", (e) => {
   if (e.target === e.currentTarget) return closeInfo();  // backdrop
+  const copy = e.target.closest("[data-info=copy]");
+  if (copy) {
+    e.preventDefault();  // inside <summary>: don't open / close the block
+    return infoCopy(copy);
+  }
   if (e.target.closest("[data-info=reveal]") && info.data) {
     info.reveal = !info.reveal;
     infoRender();

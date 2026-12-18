@@ -87,6 +87,18 @@ const nav = {
   },
 };
 
+// wide screens: the project list can be hidden to make room (phones show one screen at a time anyway)
+function sideShow(on) {
+  document.body.classList.toggle("side-closed", !on);
+  localStorage.setItem("sideClosed", on ? "" : "1");
+  const b = document.getElementById("side-toggle");
+  b.textContent = on ? "«" : "»";
+  b.title = on ? "Hide the project list" : "Show the project list";
+  b.setAttribute("aria-expanded", String(on));
+}
+sideShow(!localStorage.getItem("sideClosed"));
+document.getElementById("side-toggle").addEventListener("click", () => sideShow(document.body.classList.contains("side-closed")));
+
 history.replaceState(null, "");  // left over from before a reload
 
 window.addEventListener("popstate", () => {

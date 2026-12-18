@@ -61,6 +61,13 @@ for (const [label, opts] of [["desktop", { viewport: { width: 1400, height: 900 
   check(`${label}: environment values are hidden, also in the raw JSON`, t.includes("DB_PASSWORD") && !t.includes("s3cret-value"));
   check(`${label}: the card fits`, await page.evaluate(() => { const d = document.querySelector("#info"), r = d.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && d.scrollWidth <= d.clientWidth; }));
   await shot("info");
+  const titles = await page.$$eval("#info-body h3", (els) => els.map((e) => e.childNodes[0].textContent.trim()));
+  check(`${label}: section icons`, ["🐋 Container", "ℹ️ State", "🌐 Networks", "🔗 Ports", "💾 Mounts", "🛠️ Resources", "⚙️ Environment", "🏷️ Labels"].every((x) => titles.includes(x)), titles);
+  await ctx.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.click("[data-info=copy]");
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  check(`${label}: copy puts the raw JSON on the clipboard, values masked`, JSON.parse(copied).Name === "/demo-web-1" && !copied.includes("s3cret-value"), copied.slice(0, 80));
+  check(`${label}: copy does not open the block`, await page.evaluate(() => !document.querySelector(".info-raw").open) && (await body()).includes("✓ Copied"));
   await page.click("[data-info=reveal]");
   check(`${label}: Show values`, (await body()).includes("s3cret-value"));
   await page.goBack(); await page.waitForTimeout(200);

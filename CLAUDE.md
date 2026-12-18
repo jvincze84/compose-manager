@@ -142,7 +142,8 @@ configuration and API.
     `nav.active` decides keyboard shortcuts. Below 900px (`WIDE`) list and main are two screens
     (`body.detail`, `body.viewing`); views are `position: fixed` there so they never change size.
     History: one `{cm}` entry while there is something to go back from (`sync()`); never call
-    `history.back()` directly, use `nav.pop()` (the dialogs do). One shell at a time: `openExec`
+    `history.back()` directly, use `nav.pop()` (the dialogs do). `#side-toggle` hides the list on
+    wide screens (`sideShow()`, `body.side-closed`, localStorage `sideClosed`). One shell at a time: `openExec`
     returns to it or asks before replacing it. Test: `tests/browser/layout.test.mjs`.
   - `app.js`: one global `state` object, `render()` = chips + `renderList()` (`#plist`, groups
     with / without compose file, `GROUPS`) + `renderDetail()` (the `state.selected` project) with
@@ -190,6 +191,7 @@ configuration and API.
     phones); unsaved changes are confirmed.
     Wide screens: `#ed-split` drags the file list width (`--tree-w` on `.ed-main`, localStorage
     `edTreeWidth`; double click = default, arrow keys). Phones wrap long file names instead.
+    « / 📁 close and show the list (`treeToggle()`; wide screens remember it: `edTreeClosed`).
     **Tabs**: `ed.tabs` (`{path, info, hash, orig, text, eol, backup, scroll/selection, mode,
     indent, out}`), `ed.tab` = active. The existing `ed.path/info/hash/orig/eol/backup` +
     the textarea are the LIVE state of the active tab (so the other code stays unchanged):
@@ -289,7 +291,8 @@ configuration and API.
     last prompt output, never starting it: bracketed paste if the shell enabled it, otherwise
     multi-line text as `eval '…'` (an open quote keeps the newlines from executing).
   - `info.js`: `<dialog id="info">` (`openInfo` / `closeInfo`, history state `info`), opened by the
-    container name; env values (also in the raw JSON) are masked until "Show values".
+    container name; env values (also in the raw JSON) are masked until "Show values"; 📋 copies
+    the raw JSON as shown.
     Test: `tests/browser/info.test.mjs` (also covers the URL links).
   - **All scripts share one global scope** (classic `<script>`s): a top-level
     `const`/`let`/`class` declared in two files is a SyntaxError that silently kills

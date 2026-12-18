@@ -18,6 +18,7 @@
   <!-- App shell: project list | project page / editor / log / shell (nav.js) -->
   <div id="app" class="app">
   <header class="topbar">
+    <button id="side-toggle" class="icon-btn side-toggle" aria-label="Project list">«</button>
     <h1>{{APP_NAME}}</h1>
     <div class="topbar-actions">
       <span id="updated" class="muted"></span>
@@ -106,7 +107,10 @@
     <div class="ed-main">
       <aside id="ed-tree" class="tree">
         <div class="tree-head">
-          <div id="tree-crumbs" class="crumbs"></div>
+          <div class="tree-top">
+            <div id="tree-crumbs" class="crumbs"></div>
+            <button id="tree-close" class="small-btn" title="Hide the file list (📁 shows it again)" aria-label="Hide the file list">«</button>
+          </div>
           <div class="tree-tools">
             <input id="tree-filter" type="search" placeholder="Filter…" autocomplete="off">
             <button id="tree-new" class="small-btn" title="New file in this directory">＋ New file</button>
