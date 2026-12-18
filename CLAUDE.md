@@ -267,7 +267,10 @@ configuration and API.
     a 2-space sentinel** (works with IME / autocorrect / Backspace on phone
     keyboards). Clipboard: mouse selection (mouseup, button 0) → `copySelection()` =
     `execCommand("copy")` (works on plain HTTP) with a document `copy` listener that supplies
-    `selectionText()` (row padding trimmed), `clipboard.writeText` fallback; right click
+    `selectionText()` (row padding trimmed), `clipboard.writeText` fallback; the focus then goes
+    back to `.term-input` and the selection stays visible as `::highlight(term-sel)` (`mark`;
+    Ctrl+C / Ctrl+Insert while shown = copy again, any other key removes it). Shift+Insert is
+    left to the browser (native paste). Right click
     (`contextmenu`, only if the last `pointerType` was mouse and no Shift: phone long press
     keeps the native menu) → `pasteClipboard()` (`clipboard.readText`, secure context only);
     feedback via the `onNotice` option (→ `toast`). Test: `tests/browser/term-clipboard.test.mjs`.

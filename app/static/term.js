@@ -589,7 +589,10 @@ const Term = (() => {
         case "Tab": return e.shiftKey ? "\x1b[Z" : "\t";
         case "Escape": return "\x1b";
         case "Backspace": return (e.altKey ? "\x1b" : "") + (e.ctrlKey ? "\x08" : "\x7f");
-        case "Insert": return tilde(2);
+        case "Insert":
+          // Shift+Insert = paste, Ctrl+Insert = copy: left to the browser
+          if (!e.altKey && (e.shiftKey ? !e.ctrlKey : e.ctrlKey && String(window.getSelection()))) return null;
+          return tilde(2);
         case "Delete": return tilde(3);
         case "PageUp": return e.shiftKey ? null : tilde(5);
         case "PageDown": return e.shiftKey ? null : tilde(6);
@@ -623,6 +626,7 @@ const Term = (() => {
       clear();
       ta.addEventListener("keydown", (e) => {
         if (e.isComposing || e.keyCode === 229) return;
+        if (this.markKey(e)) return;
         const seq = this.keySeq(e);
         if (seq == null) return;
         e.preventDefault();
@@ -655,13 +659,21 @@ const Term = (() => {
       ta.addEventListener("blur", () => this.root.classList.remove("focus"));
       ta.addEventListener("focus", () => { this.root.classList.add("focus"); clear(); });
       // tap / click focuses the input, unless text is being selected (copy)
-      this.root.addEventListener("mouseup", (e) => {
-        if (!String(window.getSelection())) this.focus();
-        else if (e.button === 0) this.copySelection();  // mouse selection = copy (like xterm)
+      const released = (e) => {
+        if (!String(window.getSelection())) return this.focus();
+        if (e.button !== 0) return;
+        this.copySelection();  // mouse selection = copy (like xterm)
+        if (this.pointerType === "mouse") this.focusKeepingMark();
+      };
+      // on the document: a drag may be released outside the terminal
+      this.root.addEventListener("mousedown", (e) => {
+        if (e.button === 0) document.addEventListener("mouseup", released, { once: true });
       });
+      this.root.addEventListener("mouseup", (e) => { if (e.button !== 0) released(e); });
+      document.addEventListener("mousedown", () => this.clearMark(), true);
       // any copy of the terminal's text (auto-copy, Ctrl+C, menu): without the row padding
       document.addEventListener("copy", (e) => {
-        const t = this.selectionText();
+        const t = this.copying || this.selectionText();
         if (!t || !e.clipboardData) return;
         e.preventDefault();
         e.clipboardData.setData("text/plain", t);
@@ -686,13 +698,43 @@ const Term = (() => {
       return String(sel).split("\n").map((l) => l.replace(/[ \u00a0]+$/, "")).join("\n").replace(/\n+$/, "");
     }
 
+    // Typing needs the focus back on the input, which drops the native selection: keep it
+    // visible as a highlight (CSS ::highlight(term-sel), where the browser has that API)
+    focusKeepingMark() {
+      const text = this.selectionText();
+      if (!text) return this.focus();
+      const range = window.getSelection().getRangeAt(0).cloneRange();
+      this.focus();
+      this.mark = { text, range };
+      if (window.Highlight) CSS.highlights?.set("term-sel", new Highlight(range));
+    }
+
+    clearMark() {
+      this.mark = null;
+      window.CSS?.highlights?.delete("term-sel");
+    }
+
+    // a key while the highlight is shown: Ctrl+C / Ctrl+Insert copy it again (true = handled),
+    // anything else removes it. Output that replaced the marked rows collapses the range.
+    markKey(e) {
+      const m = this.mark;
+      if (!m || ["Shift", "Control", "Alt", "Meta", "AltGraph"].includes(e.key)) return false;
+      this.clearMark();
+      const copy = e.ctrlKey && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === "c" || e.key === "Insert");
+      if (!copy || m.range.collapsed) return false;
+      e.preventDefault();
+      this.copySelection(m.text);
+      return true;
+    }
+
     // execCommand("copy") works on plain HTTP too (the copy listener supplies the text);
     // the async Clipboard API is the fallback
-    copySelection() {
-      const t = this.selectionText();
+    copySelection(t = this.selectionText()) {
       if (!t) return;
       let ok = false;
+      this.copying = t;
       try { ok = document.execCommand("copy"); } catch { ok = false; }
+      this.copying = null;
       if (ok) return this.onNotice("Copied to clipboard");
       if (!navigator.clipboard?.writeText) return this.onNotice("Clipboard not available", true);
       navigator.clipboard.writeText(t).then(() => this.onNotice("Copied to clipboard"),

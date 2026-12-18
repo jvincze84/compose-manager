@@ -629,6 +629,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .term-measure { position: absolute; visibility: hidden; white-space: pre; left: 0; top: 0; display: inline-block; line-height: 1.25; }
 .term-cur { outline: 1px solid #94a3b8; }
 #term.focus .term-cur { background: #d1d5db; color: #050811; outline: 0; }
+/* copied mouse selection, kept visible after the focus went back to the input (term.js) */
+::highlight(term-sel) { background: rgba(96, 165, 250, 0.4); }
 /* invisible input at the cursor (phone keyboards, IME); 16px = no zoom on iOS */
 .term-input {
   position: absolute; width: 2px; height: 1.2em; padding: 0; border: 0; margin: 0;

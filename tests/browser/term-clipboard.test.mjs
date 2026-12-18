@@ -60,11 +60,49 @@ check("selection copied, row padding trimmed", clip === "hello world\nred", JSON
 check("copy notice", (await page.evaluate(() => notices.at(-1)))?.[0] === "Copied to clipboard");
 check("no keystrokes sent by selecting", (await page.evaluate(() => sent.length)) === 0);
 
+const focused = () => page.evaluate(() => document.activeElement === t.input);
+const marked = () => page.evaluate(() => CSS.highlights.has("term-sel"));
+const drag = async (x1 = box.x1, y1 = box.y1) => {
+  await page.mouse.move(box.x0, box.y0);
+  await page.mouse.down();
+  await page.mouse.move(x1, y1, { steps: 5 });
+  await page.mouse.up();
+};
+check("after selecting the input has the focus", await focused());
+check("after selecting the highlight stays", await marked());
+
 // 2. Ctrl+C on a selection copies the trimmed text too (copy listener), nothing is sent
 await page.evaluate(() => navigator.clipboard.writeText("x"));
 await page.keyboard.press("Control+c");
 check("Ctrl+C with a selection copies", (await page.evaluate(() => navigator.clipboard.readText())) === "hello world\nred");
 check("Ctrl+C with a selection sends nothing", (await page.evaluate(() => sent.length)) === 0);
+check("Ctrl+C removes the highlight", !(await marked()));
+await page.keyboard.press("Control+c");
+check("second Ctrl+C interrupts", (await page.evaluate(() => sent.join(""))) === "\x03");
+
+// typing right after a selection goes to the shell
+await drag();
+await page.evaluate(() => { sent.length = 0; });
+await page.keyboard.type("ls");
+await page.keyboard.press("Enter");
+check("typing after selecting reaches the shell", (await page.evaluate(() => sent.join(""))) === "ls\r");
+check("typing removes the highlight", !(await marked()));
+
+// Ctrl+Insert copies, Shift+Insert pastes
+await drag();
+await page.evaluate(() => { sent.length = 0; return navigator.clipboard.writeText("x"); });
+await page.keyboard.press("Control+Insert");
+check("Ctrl+Insert copies", (await page.evaluate(() => navigator.clipboard.readText())) === "hello world\nred");
+await page.evaluate(() => navigator.clipboard.writeText("pasted"));
+await page.keyboard.press("Shift+Insert");
+await page.waitForTimeout(200);
+check("Shift+Insert pastes", (await page.evaluate(() => sent.join(""))) === "pasted", JSON.stringify(await page.evaluate(() => sent)));
+
+// a drag released below the terminal keeps the focus too
+await page.evaluate(() => { document.querySelector("#wrap").style.height = "60%"; });
+await drag(box.x1, 650);
+check("released outside: input focused", await focused());
+await page.evaluate(() => { document.querySelector("#wrap").style.height = "100%"; sent.length = 0; });
 
 // 3. a plain click: no copy, input focused
 const n0 = await page.evaluate(() => notices.length);
