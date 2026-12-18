@@ -5,7 +5,9 @@ const REFRESH_MS = 10000;
 
 const state = {
   projects: [],
-  open: new Set(JSON.parse(localStorage.getItem("open") || "[]")),
+  selected: localStorage.getItem("selected") || "",  // project shown on the right
+  groupsClosed: new Set(JSON.parse(localStorage.getItem("groupsClosed") || "[]")),
+  loaded: false,  // the first /api/projects has arrived
   services: {},   // name -> [service]
   busy: {},       // name -> action
   busyCtr: {},    // container name -> "restart" | "check" | "reload" (running)
@@ -121,11 +123,13 @@ async function loadProjects() {
     loadStats(); // in parallel, not awaited (~2 s)
     loadNode();
     state.projects = await api("api/projects");
-    await Promise.all([...state.open].map(loadServices));
+    state.loaded = true;
+    ensureSelected();
+    if (state.selected) await loadServices(state.selected);
     $("#updated").textContent = new Date().toLocaleTimeString();
     render();
   } catch (e) {
-    $("#projects").innerHTML = `<p class="muted center">Error: ${esc(e.message)}</p>`;
+    $("#plist").innerHTML = $("#projects").innerHTML = `<p class="muted center">Error: ${esc(e.message)}</p>`;
   } finally {
     btn.classList.remove("spin");
     scheduleFastRefresh();
@@ -142,6 +146,15 @@ async function loadServices(name) {
 }
 
 // ------------------------------------------------------------------ render
+// links from the compose.manager.url.<name> labels (the server lets only http(s) through)
+const linkAttrs = (u) => `href="${esc(u.url)}" target="_blank" rel="noopener noreferrer" title="${esc(`${u.name}: ${u.url}`)}"`;
+
+function urlsHtml(svcs) {
+  const urls = [...new Map(svcs.flatMap((s) => s.urls || []).map((u) => [`${u.name}\n${u.url}`, u])).values()];
+  return urls.length ? `<div class="kv urls"><span class="lbl">URLs</span> ${urls.map((u) =>
+    `<a class="url" ${linkAttrs(u)}>🔗 <strong>${esc(u.name)}</strong> <span>${esc(u.url.replace(/^https?:\/\//, "").replace(/\/$/, ""))}</span></a>`).join(" ")}</div>` : "";
+}
+
 function serviceHtml(p) {
   const svcs = state.services[p.name];
   if (!svcs) return `<div class="services muted">Loading…</div>`;
@@ -157,7 +170,9 @@ function serviceHtml(p) {
     return `<div class="svc">
       <span class="dot ${st}"></span>
       <div class="svc-main">
-        <strong>${esc(s.service)}</strong>
+        <div class="svc-title"><button class="svc-name" data-act="info" data-name="${esc(p.name)}" data-ctr="${esc(s.name)}"
+          title="Container details (docker inspect)"><strong>${esc(s.service)}</strong></button>${(s.urls || []).map((u) =>
+          `<a class="svc-link" ${linkAttrs(u)} aria-label="${esc(u.name)}">🔗</a>`).join("")}</div>
         <span class="muted">${esc(s.status)}${s.health ? " · " + esc(s.health) : ""}</span>
         <span class="muted">${esc(s.image)}${ports ? " · " + esc(ports) : ""}</span>
       </div>
@@ -189,15 +204,48 @@ function containerButtonsHtml(p, s) {
     <button class="small-btn" data-act="logs" data-name="${esc(p.name)}" data-svc="${esc(s.service)}">Log</button>`;
 }
 
+const pctOf = (used, max) => (max > 0 ? (used / max) * 100 : 0);
+const fmtCpus = (n) => `${+n.toFixed(2)} CPU`;
+
+// docker reports CPU % per core (100 = one core); shown is the share of the whole host, like the bars
+const cpuOfHost = (cpu) => cpu / (state.stats?.ncpu || 1);
+const coresText = (cpu) => `${(cpu / 100).toFixed(2)} of ${state.stats?.ncpu || 1} cores`;
+// a CPU limit is in cores
 function containerStatsHtml(project, cname) {
   const c = state.stats?.projects?.[project]?.containers?.[cname];
   if (!c) return "";
-  const ncpu = state.stats.ncpu || 1;
-  const memBase = c.memLimit || state.stats.memTotal;
+  const cpuHost = cpuOfHost(c.cpu), memHost = pctOf(c.mem, state.stats.memTotal);
+  const row = (label, pct, val, title = "", cls = "") =>
+    `<div title="${esc(title)}"><span class="lbl">${label}</span>${bar(pct, cls)}<span class="val">${val}</span></div>`;
   return `<div class="cstats">
-    <div><span class="lbl">CPU</span>${bar(c.cpu / ncpu)}<span class="val">${fmtPct(c.cpu)}</span></div>
-    <div><span class="lbl">RAM</span>${bar(memBase ? (c.mem / memBase) * 100 : 0)}<span class="val">${fmtBytes(c.mem)}</span></div>
+    <div class="ccol">
+      ${row("CPU", cpuHost, fmtPct(cpuHost), `${fmtPct(cpuHost)} of the host = ${coresText(c.cpu)}`)}
+      ${c.cpuLimit ? row("Limit", c.cpu / c.cpuLimit, `${fmtPct(c.cpu / c.cpuLimit)} of ${fmtCpus(c.cpuLimit)}`) : ""}
+    </div>
+    <div class="ccol">
+      ${row("RAM", memHost, fmtBytes(c.mem), `${fmtPct(memHost)} of the host`)}
+      ${c.memLimit ? row("Limit", pctOf(c.mem, c.memLimit), `${fmtPct(pctOf(c.mem, c.memLimit))} of ${fmtBytes(c.memLimit)}`) : ""}
+      ${c.memReserve ? row("Resv.", pctOf(c.mem, c.memReserve), `${fmtPct(pctOf(c.mem, c.memReserve))} of ${fmtBytes(c.memReserve)}`,
+        "Memory reservation (a soft limit: going over it is allowed)", "soft") : ""}
+    </div>
   </div>`;
+}
+
+// Usage against the configured limits / reservations, over the containers that have one
+function resourceUse(containers) {
+  const sum = (key, used) => {
+    const has = containers.filter((c) => c[key] > 0);
+    return has.length ? { n: has.length, of: containers.length,
+      used: has.reduce((t, c) => t + c[used], 0), max: has.reduce((t, c) => t + c[key], 0) } : null;
+  };
+  return { cpu: sum("cpuLimit", "cpu"), mem: sum("memLimit", "mem"), reserve: sum("memReserve", "mem") };
+}
+
+// "45% of limit 512 MiB · 2 of 3 containers"; kind: cpu | mem | reserve
+function useText(u, kind) {
+  const pct = kind === "cpu" ? u.used / u.max : pctOf(u.used, u.max);
+  const max = kind === "cpu" ? fmtCpus(u.max) : fmtBytes(u.max);
+  return `${fmtPct(pct)} of ${kind === "reserve" ? "reserved" : "limit"} ${max}${u.n < u.of ? ` · ${u.n} of ${u.of} containers` : ""}`;
 }
 
 function stackInfoHtml(p) {
@@ -222,22 +270,26 @@ function summaryHtml(p) {
   const unhealthy = svcs.filter((s) => s.health && s.health !== "healthy").length;
   const images = [...new Set(svcs.map((s) => s.image))].length;
   if (!st) {
-    return `<div class="summary"><p class="muted">${state.stats ? "No statistics" : "Loading statistics…"}</p>${p.stack ? stackInfoHtml(p) : ""}</div>`;
+    return `<div class="summary"><p class="muted">${state.stats ? "No statistics" : "Loading statistics…"}</p>${urlsHtml(svcs)}${p.stack ? stackInfoHtml(p) : ""}</div>`;
   }
-  const ncpu = state.stats.ncpu || 1;
   const memTotal = state.stats.memTotal || 0;
+  const use = resourceUse(Object.values(st.containers));
+  const lines = (...items) => items.filter(Boolean).join("</span><span class=\"muted\">");
   const tile = (label, value, sub = "", extra = "") =>
     `<div class="tile"><span class="lbl">${label}</span><strong>${value}</strong>${extra}${sub ? `<span class="muted">${sub}</span>` : ""}</div>`;
   return `<div class="summary">
     <div class="tiles">
       ${tile("Containers", `${st.running}/${st.total}`, unhealthy ? `${unhealthy} not healthy` : "running")}
-      ${tile("CPU", fmtPct(st.cpu), `of ${ncpu} cores (100% = 1 core)`, bar(st.cpu / ncpu))}
-      ${tile("RAM", fmtBytes(st.mem), memTotal ? `${fmtPct((st.mem / memTotal) * 100)} of host` : "", bar(memTotal ? (st.mem / memTotal) * 100 : 0))}
+      ${tile("CPU", fmtPct(cpuOfHost(st.cpu)), lines(`of host · ${coresText(st.cpu)}`,
+        use.cpu && useText(use.cpu, "cpu")), bar(cpuOfHost(st.cpu)))}
+      ${tile("RAM", fmtBytes(st.mem), lines(memTotal && `${fmtPct(pctOf(st.mem, memTotal))} of host`,
+        use.mem && useText(use.mem, "mem"), use.reserve && useText(use.reserve, "reserve")), bar(pctOf(st.mem, memTotal)))}
       ${tile("Network", `↓ ${fmtBytes(st.netRx)}`, `↑ ${fmtBytes(st.netTx)}`)}
       ${tile("Disk I/O", `R ${fmtBytes(st.blkRead)}`, `W ${fmtBytes(st.blkWrite)}`)}
       ${tile("Processes", st.pids, `${images} image${images === 1 ? "" : "s"}`)}
     </div>
     ${ports.length ? `<div class="kv"><span class="lbl">Ports</span> ${ports.map((x) => `<code>${esc(x)}</code>`).join(" ")}</div>` : ""}
+    ${urlsHtml(svcs)}
     ${p.stack ? stackInfoHtml(p) : `<div class="kv"><span class="lbl">File</span> <code>${esc(p.configFiles.join(", "))}</code>${p.filesAvailable ? "" : ' <span class="muted">(not reachable from the container)</span>'}</div>`}
   </div>`;
 }
@@ -245,7 +297,7 @@ function summaryHtml(p) {
 function headStatsHtml(p) {
   const st = state.stats?.projects?.[p.name];
   if (!st || !st.running) return "";
-  return `<span class="muted hstats">CPU ${fmtPct(st.cpu)} · RAM ${fmtBytes(st.mem)}</span>`;
+  return `<span class="muted hstats">CPU ${fmtPct(cpuOfHost(st.cpu))} · RAM ${fmtBytes(st.mem)}</span>`;
 }
 
 // filters: key -> [label, predicate (null = everything)]
@@ -256,19 +308,15 @@ const STATE_FILTERS = {
   starting: ["Starting", inStates("starting")],
   problem: ["Problem", inStates("unhealthy", "partial")],
   stopped: ["Stopped", inStates("stopped", "absent")],
-  // projects with / without a docker-compose-*.yaml in COMPOSE_DIR (Up / Down / Pull / Edit)
-  withfile: ["Compose file", (p) => !!p.stack],
-  nofile: ["No compose file", (p) => !p.stack],
 };
 const OPTIONAL_FILTERS = ["starting", "problem"];  // hidden while empty (unless active)
+// list groups: with / without a docker-compose-*.yaml in COMPOSE_DIR (Up / Down / Pull / Edit)
+const GROUPS = [["stack", "Compose file", (p) => !!p.stack], ["nostack", "No compose file", (p) => !p.stack]];
 
 function renderChips(byName) {
-  const anyStack = state.projects.some((p) => p.stack);
   $("#chips").innerHTML = Object.entries(STATE_FILTERS).map(([key, [label, pred]]) => {
     const count = pred ? byName.filter(pred).length : byName.length;
     if (!count && OPTIONAL_FILTERS.includes(key) && state.stateFilter !== key) return "";
-    // the file filters only make sense when COMPOSE_DIR has stacks
-    if ((key === "withfile" || key === "nofile") && !anyStack && state.stateFilter !== key) return "";
     return `<button class="chip ${key} ${state.stateFilter === key ? "active" : ""}" data-filter="${key}"
       role="tab" aria-selected="${state.stateFilter === key}">${label} <span>${count}</span></button>`;
   }).join("");
@@ -320,10 +368,10 @@ function morph(old, n) {
   morphChildren(old, n);
 }
 
-function setProjectsHtml(html) {
+function setHtml(el, html) {
   const t = document.createElement("template");
   t.innerHTML = html;
-  morphChildren($("#projects"), t.content);
+  morphChildren(el, t.content);
 }
 
 // Output boxes: the scroll state lives in state.output[name]. `follow` = stick to the bottom;
@@ -348,59 +396,117 @@ function restoreOutputScroll() {
   });
 }
 
-function render() {
-  renderChips(searchedProjects());
+const badgeText = (p) => {
+  const counts = p.status ? " · " + p.status.replace(/[a-z]+\((\d+)\)/g, "$1").replace(/,\s*/g, "/") : "";
+  return esc((state.busy[p.name] ? state.busy[p.name] + "…" : STATE_LABEL[p.state]) + counts);
+};
+const dotClass = (p) => `dot ${state.busy[p.name] ? "busy" : p.state}`;
+const selfMark = (p) => (p.self ? " <span class='muted'>(this app)</span>" : "");
+
+function renderList() {
   const list = visibleProjects();
-  $("#expand-all").disabled = list.every((p) => state.open.has(p.name));
-  $("#collapse-all").disabled = !state.projects.some((p) => state.open.has(p.name));
   if (!list.length) {
-    $("#projects").innerHTML = `<p class="muted center">No matches</p>`;
+    $("#plist").innerHTML = `<p class="muted center">No matches</p>`;
     return;
   }
-  setProjectsHtml(list.map((p) => {
-    const busy = state.busy[p.name];
-    const open = state.open.has(p.name);
-    const out = state.output[p.name];
-    const n = esc(p.name);
-    const absent = p.state === "absent";
-    const startTitle = p.stack ? "docker compose start"
-      : p.filesAvailable ? "docker compose up -d" : "docker compose start (compose file not reachable)";
-    const badgeCount = p.status ? " · " + esc(p.status.replace(/[a-z]+\((\d+)\)/g, "$1").replace(/,\s*/g, "/")) : "";
-    return `<article class="card ${open ? "open" : ""}" data-key="${n}">
-      <div class="card-head" data-act="toggle" data-name="${n}">
-        <span class="dot ${busy ? "busy" : p.state}"></span>
-        <div class="card-title">
-          <strong>${n}${p.self ? " <span class='muted'>(this app)</span>" : ""}</strong>
-          <span class="muted path">${esc(p.configFiles.join(", "))}</span>
-          ${headStatsHtml(p)}
-        </div>
-        <span class="badge ${p.state}" title="${esc(p.status)}">${busy ? esc(busy) + "…" : esc(STATE_LABEL[p.state])}${badgeCount}</span>
-        <span class="chev">›</span>
-      </div>
-      <div class="actions">
-        <button class="btn start" data-act="start" data-name="${n}" title="${esc(startTitle)}" ${busy || absent || p.state === "running" || p.state === "starting" ? "disabled" : ""}>▶ Start</button>
-        <button class="btn stop" data-act="stop" data-name="${n}" ${busy || absent || p.state === "stopped" || p.self ? "disabled" : ""}>■ Stop</button>
-        <button class="btn restart" data-act="restart" data-name="${n}" ${busy || absent || p.state === "stopped" ? "disabled" : ""}>↻ Restart</button>
-        <button class="btn logs" data-act="logs" data-name="${n}" ${absent ? "disabled" : ""}>☰ Log</button>
-      </div>
-      ${p.stack ? `<div class="actions stack-actions">
-        <button class="btn up" data-act="up" data-name="${n}" title="${esc("docker " + p.stack.command + " up -d --remove-orphans")}" ${busy ? "disabled" : ""}>⬆ Up</button>
-        <button class="btn down" data-act="down" data-name="${n}" title="${esc("docker " + p.stack.command + " down --remove-orphans")}" ${busy || absent || p.self ? "disabled" : ""}>⬇ Down</button>
-        <button class="btn pull" data-act="pull" data-name="${n}" title="docker compose pull, then down + up -d" ${busy || p.self ? "disabled" : ""}>⤓ Pull</button>
-        <button class="btn edit" data-act="edit" data-name="${n}">✎ Edit</button>
-      </div>` : ""}
-      ${out ? `<div class="outbox ${out.running ? "running" : out.ok ? "ok" : "err"} ${out.collapsed ? "collapsed" : ""}" data-key="output">
-        <div class="outbox-head" data-act="out-toggle" data-name="${n}">
-          <span class="outbox-title">${out.running ? "⏳" : out.ok ? "✓" : "✗"} ${esc(out.title || "output")}</span>
-          <button class="outbox-btn" data-act="out-toggle" data-name="${n}" title="Collapse / expand">${out.collapsed ? "▸" : "▾"}</button>
-          <button class="outbox-btn" data-act="clear-output" data-name="${n}" title="Close" aria-label="Close">✕</button>
-        </div>
-        <pre class="outbox-body" data-name="${n}">${esc(out.text)}</pre>
-      </div>` : ""}
-      ${open ? summaryHtml(p) + serviceHtml(p) : ""}
-    </article>`;
+  const item = (p) => {
+    const sel = p.name === state.selected;
+    return `<button class="pitem ${sel ? "active" : ""}" data-key="p:${esc(p.name)}" data-name="${esc(p.name)}" aria-current="${sel}">
+      <span class="${dotClass(p)}"></span>
+      <span class="pname">${esc(p.name)}${selfMark(p)}</span>
+      <span class="badge ${p.state}" title="${esc(p.status)}">${badgeText(p)}</span>
+    </button>`;
+  };
+  if (!state.projects.some((p) => p.stack)) return setHtml($("#plist"), list.map(item).join(""));  // nothing to group
+  setHtml($("#plist"), GROUPS.map(([key, label, pred]) => {
+    const members = list.filter(pred);
+    if (!members.length) return "";
+    const open = !!state.filter || !state.groupsClosed.has(key);  // a search never hides its hits
+    return `<button class="group" data-key="g:${key}" data-group="${key}" aria-expanded="${open}">
+      <span class="chev">›</span><span>${label}</span><span class="count">${members.length}</span></button>`
+      + (open ? members.map(item).join("") : "");
   }).join(""));
+}
+
+function renderDetail() {
+  const p = state.projects.find((x) => x.name === state.selected);
+  if (!p) {
+    $("#projects").innerHTML = `<p class="muted center">${state.projects.length ? "Pick a project from the list." : "No compose projects."}</p>`;
+    return;
+  }
+  const busy = state.busy[p.name];
+  const out = state.output[p.name];
+  const n = esc(p.name);
+  const absent = p.state === "absent";
+  const startTitle = p.stack ? "docker compose start"
+    : p.filesAvailable ? "docker compose up -d" : "docker compose start (compose file not reachable)";
+  setHtml($("#projects"), `<article class="card" data-key="${n}">
+    <div class="card-head">
+      <button class="icon-btn to-list" data-act="to-list" title="Project list" aria-label="Project list">←</button>
+      <span class="${dotClass(p)}"></span>
+      <div class="card-title">
+        <strong>${n}${selfMark(p)}</strong>
+        <span class="muted path">${esc(p.configFiles.join(", "))}</span>
+        ${headStatsHtml(p)}
+      </div>
+      <span class="badge ${p.state}" title="${esc(p.status)}">${badgeText(p)}</span>
+    </div>
+    <div class="toolbar">
+    <div class="actions">
+      <button class="btn start" data-act="start" data-name="${n}" title="${esc(startTitle)}" ${busy || absent || p.state === "running" || p.state === "starting" ? "disabled" : ""}>▶ Start</button>
+      <button class="btn stop" data-act="stop" data-name="${n}" ${busy || absent || p.state === "stopped" || p.self ? "disabled" : ""}>■ Stop</button>
+      <button class="btn restart" data-act="restart" data-name="${n}" ${busy || absent || p.state === "stopped" ? "disabled" : ""}>↻ Restart</button>
+      <button class="btn logs" data-act="logs" data-name="${n}" ${absent ? "disabled" : ""}>☰ Log</button>
+    </div>
+    ${p.stack ? `<div class="actions stack-actions">
+      <button class="btn up" data-act="up" data-name="${n}" title="${esc("docker " + p.stack.command + " up -d --remove-orphans")}" ${busy ? "disabled" : ""}>⬆ Up</button>
+      <button class="btn down" data-act="down" data-name="${n}" title="${esc("docker " + p.stack.command + " down --remove-orphans")}" ${busy || absent || p.self ? "disabled" : ""}>⬇ Down</button>
+      <button class="btn pull" data-act="pull" data-name="${n}" title="docker compose pull, then down + up -d" ${busy || p.self ? "disabled" : ""}>⤓ Pull</button>
+      <button class="btn edit" data-act="edit" data-name="${n}">✎ Edit</button>
+    </div>` : ""}
+    </div>
+    ${out ? `<div class="outbox ${out.running ? "running" : out.ok ? "ok" : "err"} ${out.collapsed ? "collapsed" : ""}" data-key="output">
+      <div class="outbox-head" data-act="out-toggle" data-name="${n}">
+        <span class="outbox-title">${out.running ? "⏳" : out.ok ? "✓" : "✗"} ${esc(out.title || "output")}</span>
+        <button class="outbox-btn" data-act="out-toggle" data-name="${n}" title="Collapse / expand">${out.collapsed ? "▸" : "▾"}</button>
+        <button class="outbox-btn" data-act="clear-output" data-name="${n}" title="Close" aria-label="Close">✕</button>
+      </div>
+      <pre class="outbox-body" data-name="${n}">${esc(out.text)}</pre>
+    </div>` : ""}
+    ${summaryHtml(p)}${serviceHtml(p)}
+  </article>`);
   restoreOutputScroll();
+}
+
+function render() {
+  if (!state.loaded) return;
+  renderChips(searchedProjects());
+  renderList();
+  renderDetail();
+  renderDash();
+  nav.renderBar();
+}
+
+// the selected project is gone (or none yet): take the first one of the list
+function ensureSelected() {
+  if (state.projects.some((p) => p.name === state.selected)) return;
+  const first = GROUPS.map(([, , pred]) => state.projects.find(pred)).find(Boolean);
+  state.selected = first?.name || "";
+  if (nav.detail) {  // phones: back to the list rather than to another project (an open view stays)
+    nav.detail = false;
+    nav.apply();
+  }
+}
+
+async function selectProject(name) {
+  const changed = state.selected !== name;
+  state.selected = name;
+  localStorage.setItem("selected", name);
+  if (changed) $("#projects").scrollTop = 0;
+  nav.home(true);
+  render();
+  await loadServices(name);
+  render();
 }
 
 // ------------------------------------------------------------------ actions
@@ -546,32 +652,6 @@ async function doContainerReload(name, ctr, signal) {
     delete state.busyCtr[ctr];
     await loadProjects();
   }
-}
-
-function saveOpen() {
-  localStorage.setItem("open", JSON.stringify([...state.open]));
-}
-
-async function expandAll() {
-  const added = visibleProjects().map((p) => p.name).filter((n) => !state.open.has(n));
-  added.forEach((n) => state.open.add(n));
-  saveOpen();
-  render();
-  await Promise.all(added.map(loadServices));
-  render();
-}
-
-function collapseAll() {
-  state.open.clear();
-  saveOpen();
-  render();
-}
-
-async function toggle(name) {
-  if (state.open.has(name)) state.open.delete(name);
-  else { state.open.add(name); render(); await loadServices(name); }
-  saveOpen();
-  render();
 }
 
 // ------------------------------------------------------------------ log view
@@ -758,20 +838,16 @@ async function openLogs(name, service = "") {
   });
   sel.value = service;
   $("#logview").classList.remove("hidden");
-  $("#logview").setAttribute("aria-hidden", "false");
-  document.body.style.overflow = "hidden";
-  history.pushState({ logs: name }, "");
+  nav.open("log");
   startLogStream();
 }
 
-function closeLogs(fromPopstate = false) {
+function closeLogs() {
   if (log.es) { log.es.close(); log.es = null; }
   logFindClose();
   $("#log-q").value = "";
   $("#logview").classList.add("hidden");
-  $("#logview").setAttribute("aria-hidden", "true");
-  document.body.style.overflow = "";
-  if (!fromPopstate && history.state?.logs) history.back();
+  nav.closed("log");
 }
 
 
@@ -783,13 +859,14 @@ $("#projects").addEventListener("click", (e) => {
   if (!el) return;
   if (el.disabled) return;
   const { act, name, svc, file, ctr, signal } = el.dataset;
-  if (act === "toggle") toggle(name);
+  if (act === "to-list") nav.home(false);
   else if (act === "edit") openEditor(name, file);
   else if (act === "logs") openLogs(name, svc || "");
   else if (act === "crestart") doContainerRestart(name, ctr);
   else if (act === "ccheck") doContainerCheck(name, ctr);
   else if (act === "creload") doContainerReload(name, ctr, signal);
   else if (act === "snippets") openSnippets(name, ctr);
+  else if (act === "info") openInfo(name, ctr);
   else if (act === "exec") openExec(name, ctr);
   else if (act === "clear-output") { delete state.output[name]; render(); }
   else if (act === "out-toggle") {
@@ -805,8 +882,17 @@ $("#projects").addEventListener("scroll", (e) => {
 }, true);
 
 $("#refresh").addEventListener("click", loadProjects);
-$("#expand-all").addEventListener("click", expandAll);
-$("#collapse-all").addEventListener("click", collapseAll);
+$("#plist").addEventListener("click", (e) => {
+  const g = e.target.closest("[data-group]");
+  if (g) {
+    const key = g.dataset.group;
+    if (!state.groupsClosed.delete(key)) state.groupsClosed.add(key);
+    localStorage.setItem("groupsClosed", JSON.stringify([...state.groupsClosed]));
+    return render();
+  }
+  const p = e.target.closest(".pitem");
+  if (p) selectProject(p.dataset.name);
+});
 $("#search").addEventListener("input", (e) => { state.filter = e.target.value; render(); });
 $("#chips").addEventListener("click", (e) => {
   const b = e.target.closest("[data-filter]");
@@ -862,24 +948,14 @@ $("#log-q").addEventListener("keydown", (e) => {
   else if (e.key === "Escape") { e.preventDefault(); logFindClose(); }
 });
 document.addEventListener("keydown", (e) => {
-  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f" && !$("#logview").classList.contains("hidden")) {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f" && nav.active === "log") {
     e.preventDefault(); logFindOpen();
   }
 });
 $("#log-bottom").addEventListener("click", () => { const o = $("#log-output"); o.scrollTop = o.scrollHeight; });
-// the Android "back" button closes the log view / editor / shell
-window.addEventListener("popstate", () => {
-  if ($("#run").open) closeRun(true);
-  else if ($("#snippets").open) closeSnippets(true);
-  else if (!$("#logview").classList.contains("hidden")) closeLogs(true);
-  else if (!$("#termview").classList.contains("hidden")) closeExec(true);
-  else if (!$("#editor").classList.contains("hidden")) editorPopstate();
-});
-
-// auto refresh, only while the page is visible
+// auto refresh, only while the page is visible (on phones also: not while a view covers the list)
 setInterval(() => {
-  if (document.visibilityState === "visible" && $("#logview").classList.contains("hidden")
-      && $("#editor").classList.contains("hidden") && $("#termview").classList.contains("hidden")
+  if (document.visibilityState === "visible" && (WIDE.matches || !nav.active || nav.active === "dash")
       && !Object.keys(state.busy).length) loadProjects();
 }, REFRESH_MS);
 document.addEventListener("visibilitychange", () => {
@@ -890,4 +966,5 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("sw.js").catch(() => {});
 }
 
+nav.apply();
 loadProjects();

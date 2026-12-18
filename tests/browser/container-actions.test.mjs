@@ -49,7 +49,7 @@ for (const [label, opts] of [["desktop", { viewport: { width: 1200, height: 900 
   let accept = true; const dialogs = [];
   page.on("dialog", (d) => { dialogs.push(d.message()); accept ? d.accept() : d.dismiss(); });
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
-  await page.click(".card-head");
+  await page.click('.pitem[data-name="demo"]');
   await page.waitForSelector(".svc");
 
   const buttons = await page.evaluate(() => [...document.querySelectorAll(".svc")].map((r) =>

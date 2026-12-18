@@ -41,7 +41,6 @@ cm.onMulti = (on, n, kind = "") => { edMulti = on; edMultiKind = kind; edOccShow
 // keep the focus (and the phone keyboard) in the editor
 $("#ed-occ").addEventListener("pointerdown", (e) => e.preventDefault());
 $("#ed-occ").addEventListener("click", () => cm.multiEdit());
-const WIDE = window.matchMedia("(min-width: 900px)");
 const qs = (o) => new URLSearchParams(o).toString();
 const edDirty = () => ed.path !== null && !!ed.info?.editable && edText.value !== ed.orig;
 // any tab (the active one is read live)
@@ -73,6 +72,7 @@ function edUpdate() {
   $("#ed-save").disabled = ed.busy || ro || !dirty;
   $("#ed-discard").disabled = ed.busy || ro || !(dirty || ed.backup);
   tabsRender();
+  nav.renderBar();
   $("#ed-check").disabled = ed.busy || !ed.path || ro;
   $("#ed-history").disabled = !ed.path;
   $("#ed-find-btn").disabled = !ed.path;
@@ -217,11 +217,8 @@ function tabClose(t, force = false) {
 
 // ------------------------------------------------------------------ open / close
 function showEditor() {
-  if (!$("#editor").classList.contains("hidden")) return;
   $("#editor").classList.remove("hidden");
-  $("#editor").setAttribute("aria-hidden", "false");
-  document.body.style.overflow = "hidden";
-  if (!history.state?.editor) history.pushState({ editor: true }, "");
+  nav.open("editor");
 }
 
 // "Editor" button: with the file browser, reopening the last dir / file
@@ -296,32 +293,20 @@ async function edOpen(path, quiet = false, activate = true) {
   }
 }
 
-function closeEditor(fromPopstate = false) {
-  if (!fromPopstate && anyDirty() && !confirm(dirtyLeaveMsg())) return;
+function closeEditor() {
+  if (anyDirty() && !confirm(dirtyLeaveMsg())) return;
   tabsPersist();  // the tabs are reopened next time
   ed.tabs = []; ed.tab = null; ed.path = null; ed.info = null;
   tabsRender();
   findClose(false);
   $("#editor").classList.add("hidden");
-  $("#editor").setAttribute("aria-hidden", "true");
-  document.body.style.overflow = "";
-  if (!fromPopstate && history.state?.editor) history.back();
+  nav.closed("editor");
 }
 
 const dirtyLeaveMsg = () => {
   const n = ed.tabs.filter(tabDirty).length;
   return `${n} tab${n > 1 ? "s" : ""} with unsaved changes – leave without saving?`;
 };
-
-// Android "back" button (called from the popstate handler in app.js)
-function editorPopstate() {
-  if (!WIDE.matches && !$("#ed-tree").classList.contains("hidden") && ed.path) {
-    treeShow(false);  // on phones close the file list first
-    history.pushState({ editor: true }, "");
-  } else if (anyDirty() && !confirm(dirtyLeaveMsg())) {
-    history.pushState({ editor: true }, "");
-  } else closeEditor(true);
-}
 
 // ------------------------------------------------------------------ file browser
 function treeShow(on) {
@@ -364,7 +349,7 @@ function treeRender() {
     const cls = `tr ${e.type} ${e.editable ? "editable" : ""} ${e.outside ? "outside" : ""} ${path === ed.path ? "active" : ""}`;
     const attr = e.outside ? "disabled title='Points outside the directory'"
       : e.type === "dir" ? `data-dir="${esc(path)}"` : `data-file="${esc(path)}"`;
-    return `<button class="${cls}" ${attr}><span class="ic">${icon}</span><span class="nm">${esc(e.name)}${e.link ? " ↪" : ""}</span><span class="mt">${meta}</span></button>`;
+    return `<button class="${cls}" title="${esc(e.name)}" ${attr}><span class="ic">${icon}</span><span class="nm">${esc(e.name)}${e.link ? " ↪" : ""}</span><span class="mt">${meta}</span></button>`;
   }).join("");
   if (!rows.length) html += `<p class="muted pad">${f ? "No matches" : "Empty directory"}</p>`;
   if (ed.truncated) html += `<p class="muted pad">Only the first ${ed.entries.length} entries are shown.</p>`;
@@ -708,10 +693,49 @@ $("#ed-find").addEventListener("keydown", (e) => {
   if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); findClose(); }
 });
 
+// ------------------------------------------------------------------ width of the file list
+const TREE_W_KEY = "edTreeWidth", TREE_W_MIN = 180;
+// null = the default of the style sheet; the CSS max-width keeps room for the editor on a narrow window
+function treeWidth(px) {
+  const main = $("#editor .ed-main");
+  if (px === null) {
+    main.style.removeProperty("--tree-w");
+    localStorage.removeItem(TREE_W_KEY);
+    return;
+  }
+  const w = Math.round(Math.max(TREE_W_MIN, Math.min(px, main.clientWidth ? main.clientWidth - 240 : px)));
+  main.style.setProperty("--tree-w", `${w}px`);
+  localStorage.setItem(TREE_W_KEY, w);
+}
+if (+localStorage.getItem(TREE_W_KEY)) treeWidth(+localStorage.getItem(TREE_W_KEY));
+const split = $("#ed-split");
+split.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  e.preventDefault();  // no text selection, the editor keeps the focus
+  split.setPointerCapture(e.pointerId);
+  split.classList.add("drag");
+  const grab = e.clientX - $("#ed-tree").getBoundingClientRect().right;
+  const move = (ev) => treeWidth(ev.clientX - grab - $("#ed-tree").getBoundingClientRect().left);
+  const end = () => {
+    split.classList.remove("drag");
+    split.removeEventListener("pointermove", move);
+    split.removeEventListener("lostpointercapture", end);
+  };
+  split.addEventListener("pointermove", move);
+  split.addEventListener("lostpointercapture", end);
+});
+split.addEventListener("dblclick", () => treeWidth(null));
+split.addEventListener("keydown", (e) => {
+  const step = { ArrowLeft: -20, ArrowRight: 20 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  treeWidth($("#ed-tree").offsetWidth + step);
+});
+
 // ------------------------------------------------------------------ events
 edText.addEventListener("input", edUpdate);
 document.addEventListener("keydown", (e) => {
-  if ($("#editor").classList.contains("hidden")) return;
+  if (nav.active !== "editor") return;
   const mod = e.ctrlKey || e.metaKey;
   const k = e.key.toLowerCase();
   if (mod && !e.altKey && k === "s") {

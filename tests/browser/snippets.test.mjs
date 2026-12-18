@@ -16,7 +16,7 @@ for (const [label, opts] of [["desktop", { viewport: { width: 1000, height: 800 
   let accept = true; const dialogs = [];
   page.on("dialog", (d) => { dialogs.push(d.message()); accept ? d.accept() : d.dismiss(); });
   await page.goto(BASE);
-  await page.click('[data-act="toggle"][data-name="cmtest"]');
+  await page.click('.pitem[data-name="cmtest"]');
   const open = async (ctr) => { await page.click(`[data-act="snippets"][data-ctr="cmtest-${ctr}-1"]:not(:disabled)`); await page.waitForSelector("#snippets[open]"); };
   const names = () => page.$$eval("#snip-list .snip strong", (els) => els.map((e) => e.textContent.trim()));
   const press = (name, what) => page.locator(".snip", { hasText: name }).locator(`[data-snip="${what}"]`).click();
@@ -63,7 +63,7 @@ for (const [label, opts] of [["desktop", { viewport: { width: 1000, height: 800 
   const live = await now();
   check(`${label}: the output is streamed while it runs`, live.state.startsWith("running") && live.text.startsWith("begin\nrow 1\n") && !live.text.includes("row 60"), live.state);
   await closeRun();
-  await page.reload(); // (the card is remembered as open)
+  await page.reload(); // (the selected project is remembered)
   await page.waitForFunction(() => document.querySelector('[data-act="snippets"][data-ctr="cmtest-web-1"]')?.textContent === "⏳");
   await page.click('[data-act="snippets"][data-ctr="cmtest-web-1"]');
   await page.waitForFunction(() => document.querySelector("#run-out").textContent.startsWith("begin\nrow 1\n"));

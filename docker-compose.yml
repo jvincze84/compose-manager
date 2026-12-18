@@ -5,7 +5,7 @@ services:
     container_name: compose-manager
     restart: unless-stopped
     ports:
-      - "${PORT:-8096}:8080"
+      - "${PORT:-8896}:8080"
     env_file:
       - path: .env
         required: false

@@ -15,6 +15,8 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- App shell: project list | project page / editor / log / shell (nav.js) -->
+  <div id="app" class="app">
   <header class="topbar">
     <h1>{{APP_NAME}}</h1>
     <div class="topbar-actions">
@@ -23,19 +25,35 @@
     </div>
   </header>
 
-  <div class="filter">
-    <input id="search" type="search" placeholder="Search…" autocomplete="off">
-    <div id="chips" class="chips" role="tablist"></div>
-    <div class="list-tools">
-      <button id="open-editor" class="small-btn editor-btn" title="Edit files (/docker-compose)">✎ Editor</button>
-      <button id="expand-all" class="small-btn" disabled>▾ Expand all</button>
-      <button id="collapse-all" class="small-btn" disabled>▴ Collapse all</button>
+  <div class="app-body">
+  <aside class="side">
+    <div class="filter">
+      <input id="search" type="search" placeholder="Search…" autocomplete="off">
+      <div id="chips" class="chips" role="tablist"></div>
+      <div class="side-btns">
+        <button id="open-dash" class="small-btn" title="CPU and memory of all projects">📊 Dashboard</button>
+        <button id="open-editor" class="small-btn editor-btn" title="Edit files (/docker-compose)">✎ Editor</button>
+      </div>
     </div>
-  </div>
+    <nav id="plist" class="plist" aria-label="Projects">
+      <p class="muted center">Loading…</p>
+    </nav>
+  </aside>
 
-  <main id="projects" class="projects">
-    <p class="muted center">Loading…</p>
-  </main>
+  <div class="main">
+  <div id="viewbar" class="viewbar hidden" role="tablist"></div>
+  <div class="stage">
+  <main id="projects" class="projects"></main>
+
+  <!-- Resource usage of all projects (dash.js) -->
+  <section id="dashboard" class="logview dashboard hidden" aria-hidden="true">
+    <header class="logbar">
+      <button id="dash-close" class="icon-btn" aria-label="Close">←</button>
+      <div class="logtitle"><strong>Dashboard</strong><span class="muted">all compose projects</span></div>
+      <button id="dash-all" class="small-btn">▴ Collapse all</button>
+    </header>
+    <div id="dash-body" class="dash-body"></div>
+  </section>
 
   <!-- Log view -->
   <section id="logview" class="logview hidden" aria-hidden="true">
@@ -103,6 +121,8 @@
         <div id="tree-list" class="tree-list"></div>
         <label class="tree-foot muted"><input type="checkbox" id="tree-only-edit"> editable files only</label>
       </aside>
+      <div id="ed-split" class="split" role="separator" aria-orientation="vertical" aria-label="Width of the file list"
+        tabindex="0" title="Drag to resize the file list (double click: default)"></div>
       <div class="ed-pane">
         <div id="ed-tabs" class="ed-tabs hidden" role="tablist"></div>
         <div id="ed-backups" class="backups hidden">
@@ -197,12 +217,17 @@
     </footer>
   </section>
 
+  </div>
+  </div>
+  </div>
+
   <!-- Node (host) stats -->
   <footer id="nodebar" class="nodebar" aria-label="Host resources">
     <div class="nstat" id="node-cpu"><span class="nlbl">CPU</span><span class="bar"><span></span></span><span class="nval">--</span></div>
     <div class="nstat" id="node-mem"><span class="nlbl">RAM</span><span class="bar"><span></span></span><span class="nval">--</span></div>
     <div class="nstat" id="node-disk"><span class="nlbl">Disk /</span><span class="bar"><span></span></span><span class="nval">--</span></div>
   </footer>
+  </div>
 
   <!-- Snippets of a container (snippets.js) -->
   <dialog id="snippets" class="snippets">
@@ -226,13 +251,25 @@
     <div id="run-out" class="run-out" tabindex="0"></div>
   </dialog>
 
+  <!-- docker inspect of one container (info.js) -->
+  <dialog id="info" class="snippets info">
+    <div class="snip-head">
+      <div class="logtitle"><strong id="info-title"></strong><span id="info-project" class="muted"></span></div>
+      <button id="info-close" class="icon-btn" aria-label="Close">✕</button>
+    </div>
+    <div id="info-body" class="info-body"></div>
+  </dialog>
+
   <div id="toast" class="toast hidden"></div>
 
   <script src="editor.js"></script>
+  <script src="nav.js"></script>
   <script src="app.js"></script>
+  <script src="dash.js"></script>
   <script src="files.js"></script>
   <script src="term.js"></script>
   <script src="exec.js"></script>
   <script src="snippets.js"></script>
+  <script src="info.js"></script>
 </body>
 </html>

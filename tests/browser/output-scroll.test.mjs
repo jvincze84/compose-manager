@@ -53,6 +53,7 @@ for (const [label, opts] of [["desktop", { viewport: { width: 1200, height: 900 
   page.on("pageerror", (e) => { console.log("pageerror", e.message); failed++; });
   page.on("dialog", (d) => d.accept());
   await page.goto(base);
+  await page.click('.pitem[data-name="demo"]');
   await page.waitForSelector('[data-act="up"][data-name="demo"]');
   const pos = () => page.evaluate((s) => { const e = document.querySelector(s); return { top: Math.round(e.scrollTop), gap: Math.round(e.scrollHeight - e.scrollTop - e.clientHeight) }; }, BODY);
   const refresh = () => page.evaluate(async () => { await loadProjects(); await loadStats(); });
@@ -91,8 +92,8 @@ for (const [label, opts] of [["desktop", { viewport: { width: 1200, height: 900 
   await page.evaluate((s) => { window.el0 = document.querySelector(s); }, BODY);
   names = ["bbb", "demo", "zzz"];
   await refresh(); await sleep(100);
-  check(`${label}: the box is not recreated when other cards change`, await page.evaluate((s) => el0 === document.querySelector(s), BODY));
-  check(`${label}: cards follow the project list`, (await page.evaluate(() => [...document.querySelectorAll(".card strong")].map((e) => e.textContent).join())).startsWith("bbb,demo"));
+  check(`${label}: the box is not recreated when other projects change`, await page.evaluate((s) => el0 === document.querySelector(s), BODY));
+  check(`${label}: the list follows the project list`, (await page.evaluate(() => [...document.querySelectorAll(".pname")].map((e) => e.textContent).join())).startsWith("bbb,demo"));
   await page.click('.outbox-btn[data-act="out-toggle"]'); await refresh();
   await page.click('.outbox-btn[data-act="out-toggle"]'); await sleep(100);
   check(`${label}: position survives collapse / expand`, (await pos()).gap <= 1, await pos());

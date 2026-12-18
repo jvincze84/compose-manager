@@ -31,6 +31,9 @@ configuration and API.
     `compose ls` status (`summarize_status`) if inspect fails.
   - `collect_stats()` → one `docker ps` + one `docker stats --no-stream` (~2 s) for all
     containers, grouped by compose label, cached `STATS_CACHE_SEC` behind an asyncio lock.
+    `container_limits()` = one `docker inspect` of the running ones → `cpuLimit` (cores; NanoCpus /
+    quota / cpuset), `memLimit`, `memReserve`, 0 = not set (`docker stats`' own limit is the host
+    total then, so it is not used). No CPU reservation: non-swarm Docker ignores it (verified).
   - Node bar: `GET /api/node` (no docker call) → host CPU % from `/proc/stat` deltas between
     requests (`_cpu_prev`; fresh 0.5 s sample if none in the last 120 s), `os.getloadavg()`,
     `/proc/meminfo` (total − available), `os.statvfs(HOST_DISK_PATH)` (df-style %). `/proc` is
@@ -88,7 +91,9 @@ configuration and API.
     nothing, warnings come with exit 0) and `reload` (`compose.manager.reload.signal` →
     `docker kill --signal`). The value is always read from the label on the server, never
     taken from the request. `action_labels()` (one `docker inspect`) feeds `/services`
-    (`haproxyConfig`, `reloadSignal`): `compose ps` joins labels with commas, unparsable.
+    (`haproxyConfig`, `reloadSignal`, `urls`): `compose ps` joins labels with commas, unparsable.
+    `url_labels()`: `compose.manager.url.<name>` → links, **http(s) only** (they become `href`s).
+    `GET …/inspect` = raw `docker inspect` (with env) for the info card.
   - Snippets: `COMPOSE_DIR/snippets.yaml` (list of `name`, `run`, `match`, `user`, `confirm`,
     `timeout`), re-read per request by `load_snippets()`; `parse_snippets()` skips bad entries and
     returns `(line, error)`s (also used by `validate_content()`). `snippet_matches()` = `fnmatchcase`
@@ -130,17 +135,26 @@ configuration and API.
     `APP_NAME` / `APP_SHORT_NAME` (`{{APP_NAME}}` placeholders in `index.html`,
     HTML-escaped). Everything else in `app/static` is served by `StaticFiles`.
 - `app/static/` — plain HTML/CSS/JS, no framework, no build step.
-  - `app.js`: one global `state` object, `render()` builds the project list with
-    template strings (always `esc()` user/docker data!) and `setProjectsHtml()` / `morph()`
-    patches the existing DOM with it (cards and the output box are matched by `data-key`).
+  - `nav.js` (loaded first) — two-pane shell (`#app`: topbar, `.side` list | `.main` = `#viewbar` +
+    `.stage`, nodebar). The stage holds the project page (`#projects`) and the views `#editor`,
+    `#logview`, `#termview`; `.hidden` = closed, `.behind` (visibility) = open but not shown, so
+    size / scroll / streams survive switching. `nav.open(kind|null)` / `closed(kind)` / `home(detail)`;
+    `nav.active` decides keyboard shortcuts. Below 900px (`WIDE`) list and main are two screens
+    (`body.detail`, `body.viewing`); views are `position: fixed` there so they never change size.
+    History: one `{cm}` entry while there is something to go back from (`sync()`); never call
+    `history.back()` directly, use `nav.pop()` (the dialogs do). One shell at a time: `openExec`
+    returns to it or asks before replacing it. Test: `tests/browser/layout.test.mjs`.
+  - `app.js`: one global `state` object, `render()` = chips + `renderList()` (`#plist`, groups
+    with / without compose file, `GROUPS`) + `renderDetail()` (the `state.selected` project) with
+    template strings (always `esc()` user/docker data!) and `setHtml()` / `morph()`
+    patches the existing DOM with it (items, the card and the output box are matched by `data-key`).
     **Never assign `innerHTML` of the list in `render()`**: recreated elements lose their
     scroll position and abort a touch scroll (the output boxes jumped). Event delegation via
     `data-act` attributes. `loadStats()` runs in parallel with `loadProjects()`.
     Refresh every 10 s; every 2 s while any project is `starting`.
-    localStorage keys: `open`, `stateFilter`. Single-column card list.
-    Filter chips = `STATE_FILTERS` (key -> [label, predicate]); single-select. State
-    filters + `withfile` / `nofile` (has / lacks a `COMPOSE_DIR` stack, `p.stack`);
-    `starting` / `problem` are hidden while empty, the file filters while no stacks exist.
+    localStorage keys: `selected`, `groupsClosed`, `stateFilter`.
+    Filter chips = `STATE_FILTERS` (key -> [label, predicate]); single-select;
+    `starting` / `problem` are hidden while empty. No group headers while no stacks exist.
     The editor UI lives in `files.js` (loaded after `app.js`, uses its globals).
     Action output (card and editor) = `.outbox`: collapsible (▾) and closable (✕).
     Card output scroll state = `follow` / `top` in `state.output[name]` (`outputScrolled()`,
@@ -154,19 +168,28 @@ configuration and API.
     regex / marks / current; case + regex toggles, Enter / Shift+Enter = next / prev, max 5000 marks.
     Matches spanning two text nodes (the `svc |` prefix span) are not found. Test: `tests/browser/log-search.test.mjs`
     (needs a running instance with a project that has logs; `run.sh` runs it after `exec-follow`, which needs `cmtest`).
-    Bottom `#nodebar` (fixed, z 5, under the overlays): `loadNode()` runs with `loadProjects()`;
-    `.projects` bottom padding and the toast position leave room for it.
+    Bottom `#nodebar` (hidden on phones while a view is shown): `loadNode()` runs with `loadProjects()`;
+    the toast position leaves room for it.
     Container rows (`containerButtonsHtml()`): Check (`ccheck`) / Reload (`creload`) only with
     the label, ↻ (`crestart`), `>_` (`exec`, running only), Log; `state.busyCtr[ctr]` = running
-    action. Check result → the card's output box, scrolled into view. ≤ 720 px a row with
-    Check / Reload has its buttons on their own line. Test: `tests/browser/container-actions.test.mjs`.
-  - `files.js`: editor overlay (`#editor`, global `ed` object) = file browser
+    action. Check result → the card's output box, scrolled into view. Rows are cards in an
+    auto-fill grid; the buttons wrap when a row is narrow. Test: `tests/browser/container-actions.test.mjs`.
+  - `dash.js`: the 📊 `#dashboard` view (`openDash` / `closeDash`, `renderDash()` from `render()`):
+    total tiles + projects with their containers (`dashSort`, `dashClosed` in localStorage). Bars are
+    the share of the host (`bar()`, like the project page; never relative to the biggest row —
+    the user read that as a wrong value); host share / limits / reservation as text, ⚠ above 85 %
+    of a limit. `resourceUse()` / `useText()` (app.js) sum only the containers that have a limit
+    ("n of m containers"), also on the project page. Refreshes on phones too while shown.
+    Test: `tests/browser/dashboard.test.mjs`.
+  - `files.js`: editor view (`#editor`, global `ed` object) = file browser
     (`#ed-tree`: side panel ≥ 900 px, overlay on phones) + code editor + backups panel
     (`#ed-backups`) + output (`#ed-output`). `openFileEditor()` (✎ Editor button, reopens
     last dir/file from localStorage `edDir` / `edFile`; `edOnlyEdit` filter) and
     `openEditor(project, file)` (card button; stack files in the `#ed-file` quick
-    select). Back button / `popstate` → `editorPopstate()` (closes tree first on
+    select). Back button → `nav.back()` (closes tree first on
     phones); unsaved changes are confirmed.
+    Wide screens: `#ed-split` drags the file list width (`--tree-w` on `.ed-main`, localStorage
+    `edTreeWidth`; double click = default, arrow keys). Phones wrap long file names instead.
     **Tabs**: `ed.tabs` (`{path, info, hash, orig, text, eol, backup, scroll/selection, mode,
     indent, out}`), `ed.tab` = active. The existing `ed.path/info/hash/orig/eol/backup` +
     the textarea are the LIVE state of the active tab (so the other code stays unchanged):
@@ -249,20 +272,22 @@ configuration and API.
     keeps the native menu) → `pasteClipboard()` (`clipboard.readText`, secure context only);
     feedback via the `onNotice` option (→ `toast`). Test: `tests/browser/term-clipboard.test.mjs`.
     Test logic in node with DOM stubs (feed `write()`, dump `buf.lines`).
-  - `exec.js`: the `#termview` overlay (`openExec` / `closeExec`, back button via
-    `history.state.exec`), SSE + ordered/coalesced input POSTs, resize debounce,
+  - `exec.js`: the `#termview` view (`openExec` / `closeExec`), SSE + ordered/coalesced input POSTs, resize debounce,
     key bar (`#term-keys`, pointerdown cancelled to keep the keyboard open; sticky
     Ctrl; Paste via `navigator.clipboard`), view sized to `visualViewport` (on-screen
     keyboard), font size A−/A+ in the header (localStorage `termFont`), shell select +
     root toggle in the header (`termShell`, `termRoot`; change = reconnect),
     `sendBeacon` close on pagehide. Uses `jsonPost()` from `files.js`.
   - `snippets.js`: the ⚡ `<dialog id="snippets">` (`openSnippets` / `closeSnippets`, history state
-    `snippets`; the next view takes the entry over with `replaceState`). Run → `<dialog id="run">` (`run` object, `openRun()` /
+    `snippets`; the run dialog takes the entry over with `replaceState`, shell / editor close it first). Run → `<dialog id="run">` (`run` object, `openRun()` /
     `closeRun()`): live output as one block per batch of lines + a live last line (`runFlush()`:
     strips colours, `\r` rewrites the line), follows unless scrolled up; stays connected while closed.
     Insert → `openExec(project, ctr, {insert, user})`: `execInsert()` types the text 300 ms after the
     last prompt output, never starting it: bracketed paste if the shell enabled it, otherwise
     multi-line text as `eval '…'` (an open quote keeps the newlines from executing).
+  - `info.js`: `<dialog id="info">` (`openInfo` / `closeInfo`, history state `info`), opened by the
+    container name; env values (also in the raw JSON) are masked until "Show values".
+    Test: `tests/browser/info.test.mjs` (also covers the URL links).
   - **All scripts share one global scope** (classic `<script>`s): a top-level
     `const`/`let`/`class` declared in two files is a SyntaxError that silently kills
     the whole later file (happened with `jsonPost` → the exec button did nothing).
@@ -367,8 +392,9 @@ network, repo mounted read-only; `npm install playwright` is cached in `/tmp/cm-
   plain `compose start` there.
 - Green only when truly started: healthcheck `healthy`, or no healthcheck and running
   ≥ `START_GRACE_SEC`. Exit code 0 containers don't count as failures.
-- CPU % is per core (100 % = 1 core), as `docker stats` reports it; bars are
-  normalised by `ncpu`.
+- The API reports CPU % per core (100 % = 1 core, as `docker stats`); the UI shows the share
+  of the host everywhere (`cpuOfHost()`), so figures and bars agree (user's request), with
+  cores as the secondary text. Limit figures are relative to the limit.
 - Snippets live in one file in `COMPOSE_DIR`, not in container labels / annotations (user's decision):
   no recreate after a change, no `$$` escaping, works for projects outside `COMPOSE_DIR` too.
 - App name via env (`APP_NAME`, `APP_SHORT_NAME`) rather than a UI setting.

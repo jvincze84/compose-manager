@@ -21,6 +21,7 @@ import termios
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -56,6 +57,7 @@ CONTAINER_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
 # container labels that enable the Check / Reload buttons of a container
 LABEL_HAPROXY_CONFIG = "haproxy.config.location"         # config path inside the container
 LABEL_RELOAD_SIGNAL = "compose.manager.reload.signal"    # e.g. HUP, SIGUSR2
+LABEL_URL_PREFIX = "compose.manager.url."
 SIGNAL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+-]*$")
 COMPOSE_FILE_RE = re.compile(r"^docker-compose-([A-Za-z0-9][A-Za-z0-9_.-]*?)\.ya?ml$")
 ENV_FILE_RE = re.compile(r"^\.env(-[A-Za-z0-9][A-Za-z0-9_.-]*)?$")
@@ -517,20 +519,39 @@ def snippet_matches(s: dict, target: dict[str, str]) -> bool:
                for key, pats in s["match"].items())
 
 
-async def action_labels(names: list[str]) -> dict[str, tuple[str, str]]:
-    """container name -> (haproxy config path, reload signal), "" where the label is missing.
+def url_labels(labels: dict) -> list[dict]:
+    """`compose.manager.url.<name>: https://...` -> [{name, url}]. Only http(s): the UI makes links of them."""
+    result = []
+    for key, value in sorted(labels.items()):
+        if not key.startswith(LABEL_URL_PREFIX):
+            continue
+        url = str(value).strip()
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            continue
+        if parts.scheme in ("http", "https") and parts.netloc:
+            result.append({"name": key[len(LABEL_URL_PREFIX):] or parts.netloc, "url": url})
+    return result
+
+
+async def action_labels(names: list[str]) -> dict[str, tuple[str, str, list[dict]]]:
+    """container name -> (haproxy config path, reload signal, urls), "" / [] where the label is missing.
     (`compose ps` joins the labels with commas, so values can't be parsed from that.)"""
     if not names:
         return {}
-    tmpl = ('{{.Name}}\t{{json (index .Config.Labels "%s")}}\t{{json (index .Config.Labels "%s")}}'
-            % (LABEL_HAPROXY_CONFIG, LABEL_RELOAD_SIGNAL))
     # the exit code is ignored: a container removed meanwhile only loses its own line
-    _, out = await run("docker", "inspect", "--type", "container", "--format", tmpl, *names, timeout=30)
+    _, out = await run("docker", "inspect", "--type", "container", "--format",
+                       "{{.Name}}\t{{json .Config.Labels}}", *names, timeout=30)
     result = {}
     for line in out.splitlines():
-        parts = line.split("\t")
-        if len(parts) == 3:
-            result[parts[0].lstrip("/")] = (json.loads(parts[1]).strip(), json.loads(parts[2]).strip())
+        name, _, raw = line.partition("\t")
+        try:
+            labels = json.loads(raw) or {}
+        except ValueError:
+            continue
+        result[name.lstrip("/")] = (str(labels.get(LABEL_HAPROXY_CONFIG, "")).strip(),
+                                    str(labels.get(LABEL_RELOAD_SIGNAL, "")).strip(), url_labels(labels))
     return result
 
 
@@ -547,7 +568,7 @@ async def api_services(name: str):
     services = []
     for c in containers:
         target = {"project": name, "service": c.get("Service"), "container": c.get("Name"), "image": c.get("Image")}
-        haproxy_config, reload_signal = labels.get(c.get("Name"), ("", ""))
+        haproxy_config, reload_signal, urls = labels.get(c.get("Name"), ("", "", []))
         services.append(
             {
                 "service": c.get("Service"),
@@ -559,6 +580,7 @@ async def api_services(name: str):
                 "ports": c.get("Publishers") or [],
                 "haproxyConfig": haproxy_config,
                 "reloadSignal": reload_signal,
+                "urls": urls,
                 "snippets": [{k: v for k, v in s.items() if k != "match"}
                              for s in snippets if snippet_matches(s, target)],
                 "snippetsError": snippets_error,
@@ -718,6 +740,16 @@ async def project_container(name: str, container: str) -> dict:
     if code != 0 or len(parts) < 6 or parts[2] != name:
         raise HTTPException(404, "No such container in this project")
     return {"id": parts[0], "name": parts[1].lstrip("/"), "status": parts[3], "service": parts[4], "image": parts[5]}
+
+
+@app.get("/api/projects/{name}/containers/{container}/inspect")
+async def api_container_inspect(name: str, container: str):
+    """`docker inspect` of one container (the info card). Includes the environment; the UI masks it."""
+    target = await project_container(name, container)
+    code, out = await run("docker", "inspect", "--type", "container", target["id"], timeout=30)
+    if code != 0:
+        raise HTTPException(500, out)
+    return json.loads(out)[0]
 
 
 @app.post("/api/projects/{name}/containers/{container}/restart")
@@ -1711,6 +1743,40 @@ async def host_info() -> dict:
     return _stats["host"]
 
 
+def cpuset_count(cpus: str) -> int:
+    """'0-3,5' -> 5"""
+    n = 0
+    for part in filter(None, cpus.split(",")):
+        a, _, b = part.partition("-")
+        if a.isdigit() and (not b or b.isdigit()):
+            n += max(0, int(b or a) - int(a) + 1)
+    return n
+
+
+async def container_limits(ids: list[str]) -> dict[str, dict]:
+    """Configured limits / reservation per container id, 0 = not set. CPU in cores. (There is no
+    CPU reservation: without swarm Docker does not apply `reservations.cpus`.)"""
+    if not ids:
+        return {}
+    tmpl = ("{{.Id}}\t{{.HostConfig.NanoCpus}}\t{{.HostConfig.CpuQuota}}\t{{.HostConfig.CpuPeriod}}\t"
+            "{{.HostConfig.CpusetCpus}}\t{{.HostConfig.Memory}}\t{{.HostConfig.MemoryReservation}}")
+    # a container may vanish after `docker ps` -> partial output is fine
+    _, out = await run("docker", "inspect", "--type", "container", "--format", tmpl, *ids, timeout=30)
+    result = {}
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 7:
+            continue
+        cid, nano, quota, period, cpuset, mem, reserve = parts
+        try:
+            nano, quota, period, mem, reserve = (int(x) for x in (nano, quota, period, mem, reserve))
+        except ValueError:
+            continue
+        caps = [c for c in (nano / 1e9, quota / (period or 100000) if quota > 0 else 0, cpuset_count(cpuset)) if c > 0]
+        result[cid] = {"cpuLimit": min(caps, default=0), "memLimit": mem, "memReserve": reserve}
+    return result
+
+
 async def collect_stats() -> dict:
     # only one `docker stats` runs for several clients / rapid requests
     async with _stats_lock:
@@ -1727,6 +1793,8 @@ async def collect_stats() -> dict:
         )
         if c1 != 0:
             raise HTTPException(500, ps_out)
+        limits = await container_limits([p[0] for p in (ln.split("\t") for ln in ps_out.splitlines())
+                                         if len(p) >= 5 and p[4] == "running"])
 
         stats_by_id = {}
         if c2 == 0:
@@ -1750,13 +1818,14 @@ async def collect_stats() -> dict:
             st = stats_by_id.get(cid)
             if not st:
                 continue
-            mem_used, mem_limit = parse_pair(st.get("MemUsage"))
+            mem_used, _ = parse_pair(st.get("MemUsage"))  # its "limit" is the host total if none is set
             rx, tx = parse_pair(st.get("NetIO"))
             br, bw = parse_pair(st.get("BlockIO"))
             cpu = parse_pct(st.get("CPUPerc"))
             pids = int(st.get("PIDs") or 0) if str(st.get("PIDs", "")).isdigit() else 0
             pr["containers"][cname] = {
-                "service": service, "cpu": cpu, "mem": mem_used, "memLimit": mem_limit,
+                "service": service, "cpu": cpu, "mem": mem_used,
+                **limits.get(cid, {"cpuLimit": 0, "memLimit": 0, "memReserve": 0}),
                 "memPerc": parse_pct(st.get("MemPerc")),
                 "netRx": rx, "netTx": tx, "blkRead": br, "blkWrite": bw, "pids": pids,
             }

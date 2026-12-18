@@ -1,6 +1,6 @@
 // Simple service worker: caches the app shell, never the API.
-const CACHE = "compose-manager-v40";
-const SHELL = ["./", "index.html", "style.css", "app.js", "editor.js", "files.js", "term.js", "exec.js", "snippets.js", "manifest.webmanifest",
+const CACHE = "compose-manager-v45";
+const SHELL = ["./", "index.html", "style.css", "nav.js", "app.js", "dash.js", "editor.js", "files.js", "term.js", "exec.js", "snippets.js", "info.js", "manifest.webmanifest",
   "icon.svg", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", (e) => {
