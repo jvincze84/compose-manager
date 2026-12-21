@@ -8,9 +8,15 @@ Docker socket.
 
 ## Features
 
+- **Two-pane layout** using the whole window: the project list on the left, the
+  selected project (or the editor, a log, a shell) on the right. On phones they
+  are two screens.
+- **Views stay open:** switch between the project page, the editor, a log and a
+  shell with the tabs above the right pane; unsaved edits, the running log and the
+  shell session are kept. *Back* / ✕ closes the shown view.
 - **Project list** with live status, based on `docker compose ls -a`
-  (auto-refresh every 10 s, search box, filter chips: state, and
-  with / without a compose file in `COMPOSE_DIR`)
+  (auto-refresh every 10 s, search box, state filter chips), in two collapsible
+  groups: with / without a compose file in `COMPOSE_DIR`
 - **Accurate status:** a project only turns green once *every* container is
   really up — healthchecks must report `healthy`, containers without a
   healthcheck must have been running for a few seconds
@@ -22,6 +28,15 @@ Docker socket.
   HAProxy, INI/TOML, nginx-style configs, shell, BIND, `.env`… with syntax
   highlighting, search / replace, validation and **automatic backups of every change** (the
   original is always kept)
+- **Dashboard** (📊): CPU and RAM of every compose project and container, with the
+  totals; sortable by RAM, CPU or name
+- **Limits and reservations:** where a container has a CPU limit, memory limit or
+  memory reservation, its usage is also shown against that (in addition to the
+  share of the host); project and total figures count the containers that have one.
+  (`reservations.cpus` is not shown: Docker applies no CPU reservation without swarm.)
+- **Links** from `compose.manager.url.*` labels, and a **container info card** (click the
+  container name): image, command, state, health, networks, mounts, limits, environment
+  (values hidden until asked), labels and the raw `docker inspect`
 - **Project summary:** running/total containers, CPU, memory (incl. % of host),
   network and disk I/O, PIDs, published ports, compose file path
 - **Per-service details:** state, health, image, ports, CPU and memory bars;
@@ -38,7 +53,7 @@ Docker socket.
   with tail size, follow and line-wrap options and error/warning highlighting
 - **Host status bar** at the bottom: CPU, RAM and disk usage of the host's `/`
   (tap / hover for absolute values and load average)
-- Expand / collapse all, remembered filter and open cards (localStorage)
+- Remembered filter, collapsed groups and selected project (localStorage)
 - Optional HTTP Basic auth
 - Configurable app name (shown when installed on the home screen)
 
@@ -122,18 +137,19 @@ For these projects:
   **Down** = `… down --remove-orphans` (volumes are kept),
   **Start** = plain `compose start` (use Up to apply file changes).
 - **Pull** = `pull` → `down --remove-orphans` → `up -d --remove-orphans`, with
-  live output on the card. Images are pulled *before* the project is taken
+  live output on the project page. Images are pulled *before* the project is taken
   down, so downtime is short and a failed pull (registry down, bad tag) leaves
   the project running untouched. The job runs server-side: closing the page or
   losing the connection does not leave the project stopped half-way. Not
   available for the app's own project.
-- **Edit** (✎ on the card) opens the editor with the project's YAML and
+- **Edit** (✎ on the project page) opens the editor with the project's YAML and
   `.env-*` files; see *Editor* below.
 
 ### Editor (`✎ Editor` button)
 
-A full-screen editor with a **file browser** for the whole `COMPOSE_DIR`
-(on phones the file list slides over the editor; 📁 toggles it).
+An editor next to the project list, with a **file browser** for the whole `COMPOSE_DIR`
+(on phones the file list slides over the editor; 📁 toggles it). On wide screens
+drag the divider to give long file names more room (double click = default).
 
 - **Everything is shown, only whitelisted files are editable**
   (`EDIT_EXTENSIONS`, `EDIT_FILENAMES`). Other text files open read-only;
@@ -206,7 +222,8 @@ Two optional labels add buttons to a container's row (usable while it is running
 
 | Label | Button |
 |---|---|
-| `haproxy.config.location` | **Check** runs `haproxy -c -f <value>` in the container and shows on the card that the config is OK, or the error messages (warnings too). The value is the path **inside the container**. |
+| `compose.manager.url.<name>` | A link (`http://` or `https://` only) shown on the project page under *Ports*, with a 🔗 on the container; `<name>` is its title, e.g. `compose.manager.url.public: "https://example.com"`. |
+| `haproxy.config.location` | **Check** runs `haproxy -c -f <value>` in the container and shows on the project page that the config is OK, or the error messages (warnings too). The value is the path **inside the container**. |
 | `compose.manager.reload.signal` | **Reload** sends this signal to the container after a confirmation (`docker kill -s <value>`), e.g. `HUP` or `SIGUSR2`. |
 
 ```yaml
@@ -376,6 +393,7 @@ between that backup and the editor's current content.
 | `POST /api/exec/{id}/input` | Keystrokes `{data}` |
 | `POST /api/exec/{id}/resize` | Terminal size `{cols, rows}` |
 | `POST /api/exec/{id}/close` | End the shell |
+| `GET /api/projects/{name}/containers/{container}/inspect` | `docker inspect` of one container |
 | `GET /api/stats` | CPU / memory / IO per project and container |
 | `GET /api/node` | Host CPU %, load average, RAM and disk (`HOST_DISK_PATH`) usage |
 

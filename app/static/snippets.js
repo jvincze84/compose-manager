@@ -38,7 +38,7 @@ function openSnippets(project, container) {
 // keepHistory: the history entry is already gone (back button) or is taken over by the next view
 function closeSnippets(keepHistory = false) {
   $("#snippets").close();
-  if (!keepHistory && history.state?.snippets) history.back();
+  if (!keepHistory && history.state?.snippets) nav.pop();
 }
 
 // ----- live output (#run). The command belongs to the server: closing the window or losing
@@ -123,7 +123,7 @@ function showRun(title, container) {
 
 function closeRun(keepHistory = false) {
   $("#run").close();
-  if (!keepHistory && history.state?.run) history.back();
+  if (!keepHistory && history.state?.run) nav.pop();
 }
 
 function runDisconnect() {
@@ -226,14 +226,12 @@ $("#snip-list").addEventListener("click", (e) => {
     history.replaceState({ run: true }, "");
     runSnippet(project, container, s);
   } else {
-    closeSnippets(true);
-    history.replaceState({ exec: true }, "");
+    closeSnippets();
     openExec(project, container, { insert: s.run, user: s.user });
   }
 });
 $("#snip-edit").addEventListener("click", async () => {
-  closeSnippets(true);
-  history.replaceState({ editor: true }, "");
+  closeSnippets();
   await openFileEditor();
   await edOpen("snippets.yaml");
 });

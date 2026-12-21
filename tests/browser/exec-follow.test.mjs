@@ -18,7 +18,7 @@ for (const [label, opts] of [
   const page = await ctx.newPage();
   page.on("pageerror", (e) => check(`${label}: no page error`, false, e.message));
   await page.goto(BASE);
-  await page.click(`[data-act="toggle"][data-name="${PROJECT}"]`);
+  await page.click(`.pitem[data-name="${PROJECT}"]`);
   await page.click(`[data-act="exec"][data-name="${PROJECT}"]`);
   await page.waitForFunction(() => /connected|running|open/i.test(document.querySelector("#term-state")?.textContent || "") || document.querySelector("#term .term-screen")?.textContent.trim().length > 0, null, { timeout: 15000 });
   const gap = () => page.evaluate(() => { const r = document.getElementById("term"); return r.scrollHeight - r.scrollTop - r.clientHeight; });
@@ -35,6 +35,29 @@ for (const [label, opts] of [
   await type("sleep 1; seq 1 200");
   await page.waitForTimeout(2500);
   check(`${label}: delayed output follows`, (await gap()) < 40, `gap=${await gap()}`);
+  // the shell stays alive while another view is shown; ">_" goes back to it, another container asks first
+  await type("echo keep-$((40+2))");
+  await page.waitForTimeout(500);
+  const size = () => page.evaluate(() => `${ex.term.cols}x${ex.term.rows}`);
+  const before = await size();
+  await page.click('#viewbar [data-view=""]');
+  await page.waitForTimeout(400);
+  check(`${label}: the hidden shell is not resized`, (await size()) === before, `${before} -> ${await size()}`);
+  check(`${label}: project page shown next to the open shell`, await page.isVisible(".card") && !(await page.isVisible("#term")));
+  await page.click(`[data-act="exec"][data-name="${PROJECT}"] >> nth=0`);
+  const text = () => page.textContent("#term");
+  await page.waitForTimeout(300);
+  check(`${label}: ">_" returns to the same shell`, await page.isVisible("#term") && (await text()).includes("keep-42"));
+  await type("echo still-$((1+1))");
+  await page.waitForTimeout(800);
+  check(`${label}: it still takes input`, (await text()).includes("still-2"));
+  await page.click('#viewbar [data-view=""]');
+  let asked = "";
+  page.once("dialog", (d) => { asked = d.message(); d.dismiss(); });
+  await page.click(`[data-act="exec"][data-name="${PROJECT}"] >> nth=1`);
+  await page.click('#viewbar [data-view="term"]');
+  await page.waitForTimeout(300);
+  check(`${label}: a shell in another container asks first, Cancel keeps the old one`, asked.includes("start a new one") && (await text()).includes("still-2"), asked);
   await ctx.close();
 }
 await browser.close();

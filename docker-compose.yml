@@ -1,11 +1,11 @@
 services:
-  compose-manager:
+  compose-manager-tst:
     build: .
     image: compose-manager:latest
-    container_name: compose-manager
+    container_name: compose-manager-tst
     restart: unless-stopped
     ports:
-      - "${PORT:-8096}:8080"
+      - "${PORT:-8896}:8080"
     env_file:
       - path: .env
         required: false

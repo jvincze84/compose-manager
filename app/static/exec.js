@@ -38,6 +38,14 @@ function execState(text) { $("#term-state").textContent = text; }
 
 // opts (snippets): {insert, user} = text to put at the prompt, user of the shell
 async function openExec(project, container, opts = null) {
+  // there is one shell view: go back to a running shell, ask before replacing it
+  if (ex.sid) {
+    if (!opts && ex.project === project && ex.container === container) {
+      nav.open("term");
+      return ex.term.focus();
+    }
+    if (!confirm(`Close the open shell in ${ex.container} and start a new one in ${container}?`)) return;
+  }
   const user = opts?.user || "";
   const isRoot = ["root", "0"].includes(user);
   ex.user = isRoot ? "" : user;
@@ -50,10 +58,7 @@ async function openExec(project, container, opts = null) {
   $("#term-project").textContent = project;
   const view = $("#termview");
   view.classList.remove("hidden");
-  view.setAttribute("aria-hidden", "false");
-  document.body.style.overflow = "hidden";
-  if (!history.state?.exec) history.pushState({ exec: true }, "");
-  execViewport();
+  nav.open("term");
   const term = execTerm();
   term.fit();
   await execConnect();
@@ -152,24 +157,26 @@ async function execFlush() {
   }
 }
 
-function closeExec(fromPopstate = false) {
+function closeExec() {
   execDisconnect();
   const view = $("#termview");
+  view.style.height = view.style.top = "";
   view.classList.add("hidden");
-  view.setAttribute("aria-hidden", "true");
-  view.style.height = "";
-  view.style.top = "";
-  document.body.style.overflow = "";
-  if (!fromPopstate && history.state?.exec) history.back();
+  nav.closed("term");
 }
 
 // phones: the on-screen keyboard only shrinks the visual viewport -> size the view to it
 function execViewport() {
   const vv = window.visualViewport;
-  const view = $("#termview");
-  if (!vv || view.classList.contains("hidden")) return;
-  view.style.height = `${vv.height}px`;
-  view.style.top = `${vv.offsetTop}px`;
+  if (!vv || nav.active !== "term") {  // the shell keeps its size while another view is shown
+    $("#app").style.height = $("#app").style.top = "";
+    return;
+  }
+  $("#app").style.height = `${vv.height}px`;
+  $("#app").style.top = `${vv.offsetTop}px`;
+  const view = $("#termview"), phone = !WIDE.matches;  // phones: the view is fixed, see style.css
+  view.style.height = phone ? `calc(${vv.height}px - var(--viewbar-h))` : "";
+  view.style.top = phone ? `calc(${vv.offsetTop}px + var(--viewbar-h))` : "";
 }
 window.visualViewport?.addEventListener("resize", execViewport);
 window.visualViewport?.addEventListener("scroll", execViewport);
